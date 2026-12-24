@@ -1,111 +1,98 @@
-# SmartDesk AI: Enterprise Cognitive ITSM & Autonomous Ingestion Platform
+# SmartDesk AI Nexus — Enterprise Cognitive ITSM Platform (SQLite Development Setup)
 
-SmartDesk AI is an autonomous, AI-driven cognitive ITSM and multimodal audio ingestion platform designed to compete with and outperform legacy enterprise systems (ServiceNow, Zendesk, Jira Service Management).
+SmartDesk AI replaces manual IT ticket intake with a **secure, voice-first ITSM platform** powered by **Groq Whisper Large V3** and **`openai/gpt-oss-20b`**.
 
-By replacing tedious manual web forms with **zero-effort voice memos and live speech streaming**, SmartDesk AI automatically transcribes support calls, redacts PII for regulatory compliance (GDPR/HIPAA/SOC2), extracts structured ITIL metadata using LLaMA-3.1, detects major incident outage clusters, and executes **zero-touch self-healing runbooks** directly on endpoints.
-
----
-
-## 🌟 Key Differentiating Features (Market Disruptors)
-
-1. **🎙️ Voice Intake Studio & Live Waveform Visualizer**:
-   - Live microphone capture with HTML5 Canvas audio spectrum visualizer.
-   - Word-level synchronized timestamps for interactive transcript scrubbing.
-   - Built-in instant enterprise presets (VPN Drops, Laptop Motherboard Crash, Okta Lockouts).
-
-2. **🛡️ Edge PII Masking & Privacy Shield**:
-   - Automated regex and entity redaction for credit cards, passwords, SSNs, and API keys before persistence.
-
-3. **⚡ Autonomous Self-Healing Runbooks ("Zero-Touch Resolution")**:
-   - Intent-aware runbook execution directly from tickets:
-     - `flush_dns_vpn`: Flushes DNS, re-binds virtual TAP adapters, invalidates stale gateway routes.
-     - `okta_password_reset`: Validates biometric MFA, clears Active Directory lockout flag, and issues temporary access token.
-     - `restart_service`: Captures crash dumps, terminates orphaned PIDs, and restarts daemons with health checks.
-     - `reprovision_email`: Re-creates Exchange Online autodiscover profiles and rebuilds local OST cache index.
-
-4. **📡 Real-Time Outage Radar & Semantic Clustering**:
-   - Groups incoming tickets within sliding time windows to detect sudden ticket velocity surges.
-   - Flags "Major Outage Warning" or "Critical Outage" and alerts SRE teams before cascading downtime occurs.
-   - Built-in emergency broadcast publisher to push alerts across Slack, MS Teams, and portal banners.
-
-5. **🤖 3-Pane IT Agent Command Center**:
-   - **Pane 1 (Queue)**: Priority tags, SLA timers, real-time ticket search and filtering.
-   - **Pane 2 (Synchronized Detail)**: Audio player with clickable transcript scrubbing, ticket metadata, and emotion tags.
-   - **Pane 3 (Cognitive Copilot)**: AI canned response generator (Empathetic, Technical, Executive) and runbook execution center.
-
-6. **📊 Executive SLA & ITSM Telemetry**:
-   - Real-time Mean Time to Resolution (MTTR: 8.5 min vs. 240 min manual baseline).
-   - Zero-touch automation percentage, caller frustration index, and SLA compliance gauges.
+> **Current Database Mode (Temporary Development Setup):**
+> - Uses a **single centralized SQLite database file**: `backend/data/smartdesk.db` via Node.js 24 built-in `node:sqlite` (`DatabaseSync`) — **zero PostgreSQL installation required**.
+> - **Both Node.js (`backend/db/pool.js`) and Python (`database.py`) share `backend/data/smartdesk.db`** with `PRAGMA foreign_keys = ON`, `WAL` journal mode, and `busy_timeout = 5000`.
+> - Legacy files `backend/data/embedded_db.json` and root `tickets.db` are **preserved untouched** (never deleted or overwritten).
+> - **Future PostgreSQL Migration Path:** Switch `DB_CLIENT=postgres` and supply `DATABASE_URL=postgresql://...` — the exact same repository/service interface and mirrored migrations (`backend/db/migrations/`) remain ready.
 
 ---
 
-## 🏗️ Architecture & Project Directory
+## Database Schema (15 Normalized Tables)
 
-```
-SmartDesk-AI/
-├── frontend/                 # Enterprise Next.js 14 Web Application
-│   ├── src/app/
-│   │   ├── page.tsx          # Employee Voice Intake Studio
-│   │   ├── console/page.tsx  # IT Agent 3-Pane Command Center
-│   │   ├── incidents/page.tsx# Outage Radar & Semantic Clustering
-│   │   ├── analytics/page.tsx# Executive SLA & ITSM Analytics
-│   │   ├── history/page.tsx  # Ticket Queue & Transcript Archive
-│   │   ├── tickets/page.tsx  # Manual Ticket Dispatch
-│   │   └── layout.tsx        # Global Navbar with AI Status Badge
-│   ├── package.json
-│   └── next.config.js        # API rewrites proxying localhost:5000
-│
-├── backend/                  # Cognitive API Gateway (Express / Node.js)
-│   ├── server.js             # Dual-mode storage (PostgreSQL + Embedded fallback),
-│   │                         # Whisper & LLaMA-3 pipelines, runbook dispatcher,
-│   │                         # PII redaction, outage clustering, and audit trails
-│   ├── data/                 # Embedded persistent database fallback (JSON store)
-│   └── package.json
-│
-├── app.py                    # Streamlit Local Testing Console
-├── database.py               # SQLite ITIL Schema & CRUD helpers
-├── ticket_extractor.py       # PII Redaction & LLaMA-3 extraction module
-├── transcription.py          # Groq Whisper audio pipeline
-├── config.py                 # Configuration & environment loader
-└── requirements.txt          # Python dependencies
+`roles`, `users`, `sessions`, `transcripts`, `incidents`, `tickets`, `incident_tickets`, `ticket_comments`, `ticket_assignments`, `sla_records`, `sla_events`, `ticket_status_history`, `runbook_executions`, `audit_logs`, `notifications` (plus `schema_migrations`).
+
+See [backend/db/DATABASE_MIGRATION_PLAN.md](backend/db/DATABASE_MIGRATION_PLAN.md) for backup, legacy import (`embedded_db.json` / `tickets.db`), and future PostgreSQL migration steps.
+
+---
+
+## Quick Start (Local Development — No PostgreSQL Needed)
+
+### 1. Configure Environment
+```powershell
+Copy-Item .env.example .env
+# Edit .env with your GROQ_API_KEY (DB_CLIENT=sqlite is already the default)
 ```
 
----
-
-## 🚀 Quickstart Guide
-
-### 1. Launch the Cognitive Backend (Port 5000)
-```bash
+### 2. Initialize SQLite Database & Migrations
+```powershell
 cd backend
 npm install
-node server.js
+npm run migrate
+npm run migrate:status
 ```
-The backend initializes on `http://localhost:5000` with automated persistent storage and sample ITIL tickets.
+This creates and migrates `backend/data/smartdesk.db` automatically (also runs idempotently on server startup).
 
-### 2. Launch the Next.js Frontend (Port 3000)
-In a new terminal window:
-```bash
+### 3. Optional: Backup & Migrate Legacy `embedded_db.json` (Non-Destructive)
+```powershell
+cd backend
+# Dry run first (reads only, zero writes):
+npm run migrate:legacy -- --dry-run
+# Creates timestamped backup in backend/data/backups/ then imports idempotently:
+npm run migrate:legacy
+```
+
+### 4. Start Backend & Frontend
+```powershell
+# Terminal 1
+cd backend
+npm start
+
+# Terminal 2
 cd frontend
 npm install
 npm run dev
 ```
-Open `http://localhost:3000` in your browser to access the full enterprise suite:
-- **Voice Studio**: `http://localhost:3000`
-- **Agent Command Center**: `http://localhost:3000/console`
-- **Outage Radar**: `http://localhost:3000/incidents`
-- **Analytics Dashboard**: `http://localhost:3000/analytics`
-- **Archive**: `http://localhost:3000/history`
+Open `http://localhost:3000` and register an account at `/login`.
 
-### 3. Optional: Run Streamlit Local Console
-Ensure your Python virtual environment is active:
-```bash
-pip install -r requirements.txt
-streamlit run app.py
+> **Promoting an Admin/Agent Account (SQLite):**
+> ```powershell
+> node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync('backend/data/smartdesk.db'); db.prepare(\"UPDATE users SET role_id=(SELECT id FROM roles WHERE name='admin') WHERE email=?\").run('you@company.com');"
+> ```
+
+---
+
+## Running Tests
+
+```powershell
+# Node.js backend unit & SQLite integration tests
+cd backend
+npm test
+
+# Frontend TypeScript check & production build
+cd ../frontend
+npx tsc --noEmit
+npm run build
+
+# Python unit tests
+cd ..
+pytest tests_py -v
 ```
 
 ---
 
-## 🔒 Enterprise Compliance & Security
-- **PII Protection**: Credit card numbers, API keys, passwords, and SSNs are automatically shielded before saving or display.
-- **Audit Trails**: Every audio ingestion, field extraction, manual edit, and runbook execution produces an immutable log entry.
-- **Offline / Mock Resilience**: Operates 100% offline out-of-the-box with embedded fallbacks, while supporting live Groq and OpenAI cloud inference via environment keys.
+## Switching to PostgreSQL Later
+
+1. Provision PostgreSQL 16 and set in `.env`:
+   ```env
+   DB_CLIENT=postgres
+   DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/smartdesk_itsm
+   ```
+2. Run PostgreSQL migrations:
+   ```powershell
+   cd backend
+   npm run migrate
+   ```
+3. See [backend/db/DATABASE_MIGRATION_PLAN.md](backend/db/DATABASE_MIGRATION_PLAN.md) for transferring data from `backend/data/smartdesk.db` to PostgreSQL.

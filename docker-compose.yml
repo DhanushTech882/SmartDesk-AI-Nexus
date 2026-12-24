@@ -1,66 +1,94 @@
-version: '3.8'
+# SmartDesk AI Nexus — Production Docker Compose
+# Note: Never hardcode secrets. Supply values via `.env` (see `.env.example`).
 
 services:
+  db:
+    image: postgres:16-alpine
+    container_name: smartdesk-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    volumes:
+      - smartdesk_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - smartdesk-network
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: originx-backend
+    container_name: smartdesk-backend
     restart: unless-stopped
     ports:
       - "5000:5000"
     environment:
       - PORT=5000
       - NODE_ENV=production
-      - COMPANY_NAME=Origin X
-      - DATABASE_URL=postgresql://originx_admin:originx_secure_pass@db:5432/originx_itsm
-      - USE_MOCK_SERVICES=true
+      - DB_CLIENT=postgres
+      - COMPANY_NAME=${COMPANY_NAME:-Origin X}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_WHISPER_MODEL=${GROQ_WHISPER_MODEL:-whisper-large-v3}
+      - GROQ_CHAT_MODEL=${GROQ_CHAT_MODEL:-openai/gpt-oss-20b}
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-25}
+      - USE_MOCK_SERVICES=false
+      - ALLOW_HEURISTIC_FALLBACK=${ALLOW_HEURISTIC_FALLBACK:-false}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      - COOKIE_SECURE=${COOKIE_SECURE:-true}
+      - COOKIE_SAMESITE=${COOKIE_SAMESITE:-lax}
+      - SESSION_TTL_HOURS=${SESSION_TTL_HOURS:-24}
+      - AUDIO_STORAGE_DIR=/app/uploads/recordings
+    volumes:
+      - smartdesk_audio:/app/uploads/recordings
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
     networks:
-      - originx-network
+      - smartdesk-network
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: originx-frontend
+    container_name: smartdesk-frontend
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:5000
-      - NEXT_PUBLIC_COMPANY_NAME=Origin X
+      - NODE_ENV=production
+      - INTERNAL_API_URL=http://backend:5000
+      - NEXT_PUBLIC_COMPANY_NAME=${COMPANY_NAME:-Origin X}
     depends_on:
-      - backend
-    networks:
-      - originx-network
-
-  db:
-    image: postgres:16-alpine
-    container_name: originx-db
-    restart: unless-stopped
-    ports:
-      - "5432:5432"
-    environment:
-      POSTGRES_USER: originx_admin
-      POSTGRES_PASSWORD: originx_secure_pass
-      POSTGRES_DB: originx_itsm
-    volumes:
-      - originx_pgdata:/var/lib/postgresql/data
+      backend:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U originx_admin -d originx_itsm"]
-      interval: 5s
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/login >/dev/null || exit 1"]
+      interval: 20s
       timeout: 5s
+      start_period: 20s
       retries: 5
     networks:
-      - originx-network
+      - smartdesk-network
 
 volumes:
-  originx_pgdata:
+  smartdesk_pgdata:
+    driver: local
+  smartdesk_audio:
     driver: local
 
 networks:
-  originx-network:
+  smartdesk-network:
     driver: bridge

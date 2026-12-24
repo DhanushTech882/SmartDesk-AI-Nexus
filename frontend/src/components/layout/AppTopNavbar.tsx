@@ -1,18 +1,10 @@
 "use client";
 
-import React from "react";
-import { useAuth, UserRole } from "@/context/AuthContext";
-import {
-  Menu,
-  ChevronDown,
-  UserCheck,
-  Wrench,
-  ShieldAlert,
-  CheckCircle2,
-  Bell,
-  Search,
-} from "lucide-react";
-import { Dropdown, DropdownItem } from "@/components/ui/Dropdown";
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/context/AuthContext";
+import { Menu, LogOut, LogIn, User } from "lucide-react";
 
 interface AppTopNavbarProps {
   onOpenMobileSidebar: () => void;
@@ -21,49 +13,36 @@ interface AppTopNavbarProps {
 export const AppTopNavbar: React.FC<AppTopNavbarProps> = ({
   onOpenMobileSidebar,
 }) => {
-  const { user, setRole, companyName } = useAuth();
+  const { user, logout, companyName } = useAuth();
+  const router = useRouter();
+  const [health, setHealth] = useState<"checking" | "healthy" | "degraded">("checking");
 
-  const roleDefinitions: {
-    role: UserRole;
-    label: string;
-    desc: string;
-    icon: any;
-  }[] = [
-    {
-      role: "employee",
-      label: "Employee Portal",
-      desc: "Report issues via voice/text & track tickets",
-      icon: UserCheck,
-    },
-    {
-      role: "agent",
-      label: "IT Support Agent",
-      desc: "Ticket triage, audio scrubber & runbooks",
-      icon: Wrench,
-    },
-    {
-      role: "admin",
-      label: "IT Admin / SRE",
-      desc: "Outage radar, SLA compliance & telemetry",
-      icon: ShieldAlert,
-    },
-  ];
-
-  const dropdownItems: DropdownItem[] = roleDefinitions.map((item) => {
-    const Icon = item.icon;
-    return {
-      id: item.role,
-      label: item.label,
-      description: item.desc,
-      icon: <Icon className="w-4 h-4" />,
-      active: user.role === item.role,
-      onClick: () => setRole(item.role),
+  useEffect(() => {
+    let active = true;
+    const check = async () => {
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (!active) return;
+        setHealth(res.ok ? "healthy" : "degraded");
+      } catch {
+        if (active) setHealth("degraded");
+      }
     };
-  });
+    check();
+    const id = setInterval(check, 30000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const handleLogout = async () => {
+    await logout();
+    router.push("/login");
+  };
 
   return (
     <header className="h-16 bg-white border-b border-brand-border sticky top-0 z-20 flex items-center justify-between px-4 lg:px-8 select-none">
-      {/* Left side: Hamburger (Mobile) + Context Title */}
       <div className="flex items-center gap-3">
         <button
           onClick={onOpenMobileSidebar}
@@ -76,40 +55,73 @@ export const AppTopNavbar: React.FC<AppTopNavbarProps> = ({
         <div className="hidden sm:flex items-center gap-2 text-xs text-brand-muted">
           <span className="font-semibold text-brand-navy">{companyName}</span>
           <span>/</span>
-          <span className="capitalize">{user.role} Workspace</span>
+          <span className="capitalize">
+            {user ? `${user.role} Workspace` : "Authentication"}
+          </span>
         </div>
       </div>
 
-      {/* Right side: Global Status + Persona Selector */}
       <div className="flex items-center gap-3">
-        {/* Live System Health */}
-        <div className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 border border-teal-200 text-brand-success text-[11px] font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-brand-success animate-pulse" />
-          <span>System Healthy</span>
+        {/* Live backend health indicator */}
+        <div
+          className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold ${
+            health === "healthy"
+              ? "bg-teal-50 border-teal-200 text-brand-success"
+              : health === "degraded"
+              ? "bg-red-50 border-red-200 text-brand-error"
+              : "bg-slate-50 border-brand-border text-brand-muted"
+          }`}
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              health === "healthy"
+                ? "bg-brand-success animate-pulse"
+                : health === "degraded"
+                ? "bg-brand-error"
+                : "bg-slate-400"
+            }`}
+          />
+          <span>
+            {health === "healthy"
+              ? "API Connected"
+              : health === "degraded"
+              ? "API Unavailable"
+              : "Checking API..."}
+          </span>
         </div>
 
-        {/* Persona Switcher Dropdown */}
-        <Dropdown
-          align="right"
-          width="w-72"
-          trigger={
-            <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-xl border border-brand-border bg-white hover:bg-slate-50 transition-colors cursor-pointer shadow-subtle">
-              <span className="text-lg leading-none" aria-hidden="true">
-                {user.avatar}
-              </span>
+        {user ? (
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-brand-border bg-white shadow-subtle">
+              <User className="w-4 h-4 text-brand-blue" />
               <div className="text-left hidden sm:block">
                 <p className="text-xs font-bold text-brand-navy leading-none">
-                  {user.name}
+                  {user.fullName || user.name}
                 </p>
                 <p className="text-[10px] text-brand-muted font-medium capitalize mt-0.5">
                   {user.role} • {user.department}
                 </p>
               </div>
-              <ChevronDown className="w-3.5 h-3.5 text-brand-muted ml-1" />
             </div>
-          }
-          items={dropdownItems}
-        />
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-brand-border hover:bg-slate-50 text-xs font-semibold text-brand-navy transition-colors"
+              aria-label="Sign out"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
+        ) : (
+          <Link
+            href="/login"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-blue hover:bg-brand-blue-hover text-white text-xs font-semibold transition-colors"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>Sign In</span>
+          </Link>
+        )}
       </div>
     </header>
   );

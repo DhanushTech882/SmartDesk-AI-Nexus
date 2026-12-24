@@ -1,15 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // Rewrite config to direct frontend API calls on localhost to port 5000 (Express server)
-  async rewrites() {
-    return [
-      {
-        source: '/api/:path*',
-        destination: 'http://localhost:5000/api/:path*',
-      },
-    ];
-  },
+  output: 'standalone',
+  // API proxying is handled at RUNTIME by src/app/api/[...path]/route.ts
+  // so INTERNAL_API_URL (e.g. http://backend:5000 in Docker) is never baked at build time.
 };
 
 module.exports = nextConfig;

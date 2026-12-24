@@ -1,114 +1,139 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
-import { Archive, Search, Filter, Edit3, Trash2, Calendar, FileText, ChevronDown, ChevronUp, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useState, useCallback } from "react";
+import {
+  Archive,
+  Search,
+  Filter,
+  Edit3,
+  Trash2,
+  Calendar,
+  ChevronDown,
+  ChevronUp,
+  RefreshCw,
+  X,
+  AlertCircle,
+} from "lucide-react";
+import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { useAuth } from "@/context/AuthContext";
+import { apiFetch } from "@/lib/api";
+import {
+  CATEGORIES,
+  PRIORITIES,
+  STATUSES,
+  formatLocalDateTime,
+  formatRelativeRemaining,
+} from "@/lib/constants";
 
 interface TicketRecord {
   ticket_id: string;
+  ticket_number: string;
   title: string;
   description: string;
   status: string;
   priority: string;
   category: string;
+  assigned_team: string;
   ticket_date: string;
+  sla_due_at: string | null;
+  sla_breached: boolean;
+  sla_paused_at: string | null;
   transcript_id: string | null;
   file_name: string | null;
   raw_text: string | null;
-  transcript_status: string | null;
-  detailed_payload: any | null;
+  detailed_payload: { duration?: number | null; language?: string | null } | null;
 }
 
-export default function HistoryDashboard() {
+function HistoryDashboardContent() {
+  const { user } = useAuth();
   const [records, setRecords] = useState<TicketRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  
-  // Filtering states
-  const [search, setSearch] = useState('');
-  const [priorityFilter, setPriorityFilter] = useState('All');
-  const [categoryFilter, setCategoryFilter] = useState('All');
-  
-  // Expanded tickets
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  
-  // Edit Modal/Panel State
-  const [editingTicket, setEditingTicket] = useState<TicketRecord | null>(null);
-  const [editTitle, setEditTitle] = useState('');
-  const [editDescription, setEditDescription] = useState('');
-  const [editPriority, setEditPriority] = useState('Medium');
-  const [editCategory, setEditCategory] = useState('Software');
-  const [editStatus, setEditStatus] = useState('Open');
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'updating' | 'error' | 'success'>('idle');
+  const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
 
-  // Deletion confirm state
+  const [search, setSearch] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState("All");
+  const [categoryFilter, setCategoryFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("All");
+
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  // Edit Drawer
+  const [editingTicket, setEditingTicket] = useState<TicketRecord | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editPriority, setEditPriority] = useState("Medium");
+  const [editCategory, setEditCategory] = useState("Application Support");
+  const [editStatus, setEditStatus] = useState("Open");
+  const [editStatusNote, setEditStatusNote] = useState("");
+  const [updateStatus, setUpdateStatus] = useState<"idle" | "updating" | "error" | "success">("idle");
+  const [updateError, setUpdateError] = useState("");
+
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
     setLoading(true);
-    setError('');
+    setError("");
     try {
-      const response = await fetch('/api/history');
-      if (!response.ok) {
-        throw new Error('Failed to load transaction history.');
-      }
-      const data = await response.json();
-      setRecords(data);
+      const qs = new URLSearchParams();
+      if (search.trim()) qs.set("search", search.trim());
+      if (priorityFilter !== "All") qs.set("priority", priorityFilter);
+      if (categoryFilter !== "All") qs.set("category", categoryFilter);
+      if (statusFilter !== "All") qs.set("status", statusFilter);
+
+      const data = await apiFetch<{ tickets: TicketRecord[] }>(`/api/history?${qs.toString()}`);
+      setRecords(Array.isArray(data.tickets) ? data.tickets : []);
     } catch (err: any) {
-      setError(err.message || 'Could not fetch records.');
+      setError(err?.message || "Could not fetch ticket records.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, priorityFilter, categoryFilter, statusFilter]);
 
   useEffect(() => {
     fetchHistory();
-  }, []);
+  }, [fetchHistory]);
 
   const handleUpdateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTicket) return;
 
-    setUpdateStatus('updating');
+    setUpdateStatus("updating");
+    setUpdateError("");
     try {
-      const response = await fetch(`/api/tickets/${editingTicket.ticket_id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+      await apiFetch(`/api/tickets/${editingTicket.ticket_id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: editTitle,
-          description: editDescription,
+          title: editTitle.trim(),
+          description: editDescription.trim(),
           priority: editPriority,
           category: editCategory,
-          status: editStatus
-        })
+          status: editStatus,
+          status_note: editStatusNote.trim() || undefined,
+        }),
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to update ticket.');
-      }
-
-      setUpdateStatus('success');
+      setUpdateStatus("success");
       setTimeout(() => {
         setEditingTicket(null);
-        setUpdateStatus('idle');
+        setUpdateStatus("idle");
+        setEditStatusNote("");
         fetchHistory();
-      }, 1000);
+      }, 600);
     } catch (err: any) {
-      setUpdateStatus('error');
+      setUpdateStatus("error");
+      setUpdateError(err?.message || "Failed to update ticket.");
     }
   };
 
-  const handleDeleteTicket = async (ticketId: string) => {
+  const handleArchiveTicket = async (ticketId: string) => {
+    setActionError("");
     try {
-      const response = await fetch(`/api/tickets/${ticketId}`, {
-        method: 'DELETE'
-      });
-      if (!response.ok) {
-        throw new Error('Failed to delete ticket.');
-      }
+      await apiFetch(`/api/tickets/${ticketId}`, { method: "DELETE" });
       setDeletingId(null);
       fetchHistory();
     } catch (err: any) {
-      alert(err.message || 'Error deleting ticket.');
+      setActionError(err?.message || "Error archiving ticket.");
     }
   };
 
@@ -119,236 +144,264 @@ export default function HistoryDashboard() {
     setEditPriority(ticket.priority);
     setEditCategory(ticket.category);
     setEditStatus(ticket.status);
+    setEditStatusNote("");
+    setUpdateStatus("idle");
+    setUpdateError("");
   };
-
-  // Filter records
-  const filteredRecords = records.filter(r => {
-    const matchesSearch = r.title.toLowerCase().includes(search.toLowerCase()) || 
-                          r.ticket_id.toLowerCase().includes(search.toLowerCase()) ||
-                          (r.file_name && r.file_name.toLowerCase().includes(search.toLowerCase()));
-    
-    const matchesPriority = priorityFilter === 'All' || r.priority === priorityFilter;
-    const matchesCategory = categoryFilter === 'All' || r.category === categoryFilter;
-
-    return matchesSearch && matchesPriority && matchesCategory;
-  });
 
   return (
     <div className="space-y-6 relative">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="p-2 bg-indigo-950/60 border border-indigo-800 rounded-lg text-indigo-400">
+          <div className="p-2 bg-indigo-950 border border-indigo-800 rounded-lg text-indigo-300">
             <Archive className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-2xl font-extrabold bg-gradient-to-r from-blue-400 to-indigo-500 bg-clip-text text-transparent">
-              Ticket Command Queue
-            </h1>
-            <p className="text-slate-400 text-xs mt-0.5">
-              Browse audio logs, verify transcripts, and update dispatch specifications.
+            <h1 className="text-2xl font-extrabold text-slate-900">Ticket Command Queue</h1>
+            <p className="text-slate-600 text-xs mt-0.5">
+              Server-side search, transcript review, SLA status, and ticket updates.
             </p>
           </div>
         </div>
 
-        <button 
+        <button
           onClick={fetchHistory}
-          className="p-2 bg-slate-900 border border-slate-800 rounded-xl hover:bg-slate-800 transition-colors text-slate-300 flex items-center gap-2 text-xs font-semibold"
+          disabled={loading}
+          className="px-3.5 py-2 bg-slate-900 border border-slate-800 rounded-xl hover:bg-slate-800 transition-colors text-white flex items-center gap-2 text-xs font-semibold"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Queue
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          <span>Refresh Queue</span>
         </button>
       </div>
 
+      {actionError && (
+        <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4" />
+            {actionError}
+          </span>
+          <button onClick={() => setActionError("")} className="text-red-500 hover:text-red-700">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Filter Toolbar */}
-      <div className="bg-slate-900/40 border border-slate-850 p-4 rounded-xl grid grid-cols-1 md:grid-cols-3 gap-4 backdrop-blur-sm">
+      <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl grid grid-cols-1 md:grid-cols-4 gap-3">
         <div className="relative">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-3.5" />
+          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
           <input
             type="text"
-            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-2.5 text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 text-xs"
-            placeholder="Search by Title, ID, or Audio File..."
+            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 text-xs"
+            placeholder="Search ticket #, title, description..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
 
         <div className="flex gap-2">
-          <span className="p-2.5 bg-slate-950 border border-slate-800 rounded-xl text-slate-500 shrink-0">
+          <span className="p-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-400 shrink-0">
             <Filter className="w-4 h-4" />
           </span>
           <select
-            className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 focus:outline-none text-xs cursor-pointer"
+            className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none text-xs cursor-pointer"
             value={priorityFilter}
             onChange={(e) => setPriorityFilter(e.target.value)}
           >
             <option value="All">All Priorities</option>
-            <option value="Low">Low</option>
-            <option value="Medium">Medium</option>
-            <option value="High">High</option>
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>{p}</option>
+            ))}
           </select>
         </div>
 
         <select
-          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 focus:outline-none text-xs cursor-pointer"
+          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none text-xs cursor-pointer"
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
         >
           <option value="All">All Categories</option>
-          <option value="Software">Software</option>
-          <option value="Hardware">Hardware</option>
-          <option value="Authentication">Authentication</option>
-          <option value="Billing">Billing</option>
+          {CATEGORIES.map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+
+        <select
+          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-200 focus:outline-none text-xs cursor-pointer"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="All">All Statuses</option>
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>{s}</option>
+          ))}
         </select>
       </div>
 
-      {/* Main List */}
       {loading ? (
-        <div className="py-20 text-center text-slate-500 flex flex-col items-center justify-center gap-3">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-500"></div>
+        <div className="py-20 text-center text-slate-500 flex flex-col items-center gap-3">
+          <RefreshCw className="w-6 h-6 animate-spin text-indigo-600" />
           <span className="text-xs">Loading queue history...</span>
         </div>
       ) : error ? (
-        <div className="p-4 bg-red-950/20 border border-red-900/50 rounded-xl text-center text-red-400 text-sm">
-          {error}
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-center text-red-700 text-xs space-y-2">
+          <p>{error}</p>
+          <button onClick={fetchHistory} className="px-3 py-1 rounded bg-red-600 text-white font-semibold">
+            Retry
+          </button>
         </div>
-      ) : filteredRecords.length === 0 ? (
-        <div className="py-20 bg-slate-950/20 border border-slate-900 rounded-xl text-center text-slate-500 text-xs">
-          No tickets matching filters found in the database.
+      ) : records.length === 0 ? (
+        <div className="py-20 bg-white border border-slate-200 rounded-xl text-center text-slate-500 text-xs">
+          No tickets matching your filters were found.
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredRecords.map((r) => {
+          {records.map((r) => {
             const isExpanded = expandedId === r.ticket_id;
-            const pColors: any = {
-              High: 'bg-red-500/10 text-red-400 border-red-500/20',
-              Medium: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
-              Low: 'bg-green-500/10 text-green-400 border-green-500/20'
+            const pColors: Record<string, string> = {
+              Critical: "bg-red-950 text-red-300 border-red-700",
+              High: "bg-amber-950 text-amber-300 border-amber-700",
+              Medium: "bg-blue-950 text-blue-300 border-blue-700",
+              Low: "bg-emerald-950 text-emerald-300 border-emerald-700",
             };
-            const priorityBadge = pColors[r.priority] || 'bg-slate-800 text-slate-400';
+            const priorityBadge = pColors[r.priority] || "bg-slate-800 text-slate-300 border-slate-700";
 
             return (
-              <div 
-                key={r.ticket_id} 
-                className={`border rounded-xl bg-slate-900/20 backdrop-blur-sm transition-colors ${
-                  isExpanded ? 'border-indigo-500/50 bg-slate-900/30' : 'border-slate-850 hover:border-slate-800'
+              <div
+                key={r.ticket_id}
+                className={`border rounded-xl bg-slate-900 transition-colors ${
+                  isExpanded ? "border-indigo-500" : "border-slate-800 hover:border-slate-700"
                 }`}
               >
-                {/* List Summary Row */}
-                <div 
+                <div
                   onClick={() => setExpandedId(isExpanded ? null : r.ticket_id)}
-                  className="p-5 flex items-center justify-between cursor-pointer select-none"
+                  className="p-5 flex flex-wrap items-center justify-between gap-4 cursor-pointer select-none"
                 >
-                  <div className="flex-1 pr-6">
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <span className="text-[10px] font-bold font-mono text-slate-500">
-                        {r.ticket_id.split('-')[0].toUpperCase() || 'MANUAL'}
+                  <div className="flex-1 min-w-[220px]">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-bold font-mono text-indigo-400">
+                        {r.ticket_number}
                       </span>
                       <span className={`px-2 py-0.5 text-[10px] font-bold rounded border ${priorityBadge}`}>
                         {r.priority}
                       </span>
-                      <span className="px-2 py-0.5 text-[10px] font-bold rounded border border-slate-800 bg-slate-950 text-slate-400">
+                      <span className="px-2 py-0.5 text-[10px] font-bold rounded border border-slate-700 bg-slate-950 text-slate-300">
                         {r.category}
                       </span>
-                      <span className="px-2 py-0.5 text-[10px] font-bold rounded border border-indigo-950 bg-indigo-950/30 text-indigo-400">
+                      <span className="px-2 py-0.5 text-[10px] font-bold rounded border border-indigo-800 bg-indigo-950 text-indigo-300">
                         {r.status}
                       </span>
+                      {r.sla_breached && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded border border-red-800 bg-red-950 text-red-300">
+                          SLA Breached
+                        </span>
+                      )}
+                      {r.sla_paused_at && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded border border-amber-800 bg-amber-950 text-amber-300">
+                          SLA Paused
+                        </span>
+                      )}
                     </div>
 
-                    <h3 className="font-bold text-sm text-slate-100 mt-2 hover:text-indigo-400 transition-colors">
-                      {r.title}
-                    </h3>
-                    
-                    <p className="text-slate-400 text-xs mt-1 max-w-2xl truncate">
-                      {r.description}
-                    </p>
+                    <h3 className="font-bold text-sm text-white mt-2">{r.title}</h3>
+                    <p className="text-slate-400 text-xs mt-1 max-w-2xl truncate">{r.description}</p>
                   </div>
 
-                  <div className="flex items-center gap-6 text-slate-500 shrink-0">
+                  <div className="flex items-center gap-5 text-slate-400 shrink-0">
                     <div className="text-right text-xs">
-                      <div className="font-semibold text-slate-400 flex items-center gap-1.5 justify-end">
+                      <div className="font-semibold text-slate-300 flex items-center gap-1.5 justify-end">
                         <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                        {new Date(r.ticket_date).toLocaleDateString()}
+                        <span>{formatLocalDateTime(r.ticket_date)}</span>
                       </div>
-                      <div className="text-[10px] text-slate-600 mt-0.5">
-                        {r.file_name ? `🎙️ ${r.file_name}` : '✏️ Manual'}
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        {r.sla_due_at ? `SLA: ${formatRelativeRemaining(r.sla_due_at)}` : "Manual"}
                       </div>
                     </div>
                     {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                   </div>
                 </div>
 
-                {/* Expanded Details */}
                 {isExpanded && (
-                  <div className="border-t border-slate-850 p-6 bg-slate-950/30 space-y-5">
+                  <div className="border-t border-slate-800 p-6 bg-slate-950/60 space-y-5">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                      <div className="space-y-3">
-                        <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          Customer Issue Description
+                      <div className="space-y-2">
+                        <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Issue Description
                         </h4>
-                        <div className="p-4 bg-slate-950 rounded-xl border border-slate-900 text-xs text-slate-300 leading-relaxed">
+                        <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-300 leading-relaxed whitespace-pre-line">
                           {r.description}
                         </div>
                       </div>
 
-                      <div className="space-y-3">
-                        <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          🎙️ Associated Transcript Data
+                      <div className="space-y-2">
+                        <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Associated Redacted Transcript
                         </h4>
                         {r.raw_text ? (
-                          <div className="p-4 bg-slate-950 rounded-xl border border-slate-900 space-y-3 text-xs">
-                            <p className="italic text-indigo-300">"{r.raw_text}"</p>
-                            <div className="h-px bg-slate-900 my-2"></div>
-                            <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-500">
-                              <div>File: <code className="text-slate-400">{r.file_name}</code></div>
-                              <div>Duration: <code className="text-slate-400">{r.detailed_payload?.duration || '12.5'}s</code></div>
+                          <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 space-y-3 text-xs">
+                            <p className="italic text-indigo-300">&ldquo;{r.raw_text}&rdquo;</p>
+                            <div className="h-px bg-slate-800" />
+                            <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                              <div>File: <code className="text-slate-300">{r.file_name || "N/A"}</code></div>
+                              <div>
+                                Duration:{" "}
+                                <code className="text-slate-300">
+                                  {typeof r.detailed_payload?.duration === "number"
+                                    ? `${r.detailed_payload.duration.toFixed(1)}s`
+                                    : "N/A"}
+                                </code>
+                              </div>
                             </div>
                           </div>
                         ) : (
-                          <div className="p-4 bg-slate-950 rounded-xl border border-slate-900 text-xs text-slate-500 italic">
-                            No voice recordings are linked to this manual ticket.
+                          <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-400 italic">
+                            No voice recording is linked to this ticket.
                           </div>
                         )}
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between border-t border-slate-850 pt-4 mt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
                       <div className="flex items-center gap-3">
-                        <button 
+                        <button
                           onClick={() => openEditPanel(r)}
-                          className="px-3.5 py-2 text-xs bg-slate-900 border border-slate-800 rounded-lg text-slate-300 hover:bg-slate-800 transition-colors flex items-center gap-1.5 font-bold"
+                          className="px-3.5 py-2 text-xs bg-slate-800 border border-slate-700 rounded-lg text-slate-200 hover:bg-slate-700 flex items-center gap-1.5 font-bold"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          Edit Details
+                          <span>Edit Details</span>
                         </button>
 
-                        {deletingId === r.ticket_id ? (
-                          <div className="flex items-center gap-2 bg-red-950/20 border border-red-900/50 px-3 py-1.5 rounded-lg text-xs">
-                            <span className="text-red-400 font-semibold">Delete permanently?</span>
-                            <button 
-                              onClick={() => handleDeleteTicket(r.ticket_id)}
-                              className="text-red-300 hover:text-red-200 font-bold ml-1"
+                        {user?.role === "admin" &&
+                          (deletingId === r.ticket_id ? (
+                            <div className="flex items-center gap-2 bg-red-950 border border-red-800 px-3 py-1.5 rounded-lg text-xs">
+                              <span className="text-red-300 font-semibold">Archive ticket?</span>
+                              <button
+                                onClick={() => handleArchiveTicket(r.ticket_id)}
+                                className="text-red-200 hover:underline font-bold"
+                              >
+                                Yes
+                              </button>
+                              <span className="text-slate-600">|</span>
+                              <button
+                                onClick={() => setDeletingId(null)}
+                                className="text-slate-300 hover:underline"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setDeletingId(r.ticket_id)}
+                              className="px-3.5 py-2 text-xs bg-red-950/60 border border-red-800/60 rounded-lg text-red-300 hover:bg-red-950 flex items-center gap-1.5 font-bold"
                             >
-                              Yes
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Archive</span>
                             </button>
-                            <span className="text-slate-700">|</span>
-                            <button 
-                              onClick={() => setDeletingId(null)}
-                              className="text-slate-400 hover:text-slate-300"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
-                          <button 
-                            onClick={() => setDeletingId(r.ticket_id)}
-                            className="px-3.5 py-2 text-xs bg-red-950/15 border border-red-950/40 rounded-lg text-red-400 hover:bg-red-950/30 transition-colors flex items-center gap-1.5 font-bold"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete Ticket
-                          </button>
-                        )}
+                          ))}
                       </div>
-                      <span className="text-[10px] text-slate-600">DB UUID: {r.ticket_id}</span>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        UUID: {r.ticket_id}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -358,32 +411,34 @@ export default function HistoryDashboard() {
         </div>
       )}
 
-      {/* Editing Drawer Panel (Overlay) */}
+      {/* Edit Drawer */}
       {editingTicket && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex justify-end">
-          <div className="w-full max-w-md bg-slate-900 border-l border-slate-800 h-full p-6 flex flex-col justify-between shadow-2xl text-slate-100">
+          <div className="w-full max-w-md bg-slate-900 border-l border-slate-800 h-full p-6 flex flex-col justify-between shadow-2xl text-slate-100 overflow-y-auto">
             <div>
               <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center gap-2">
                   <Edit3 className="w-4 h-4 text-indigo-400" />
-                  <h2 className="text-lg font-bold">Edit Ticket Parameters</h2>
+                  <h2 className="text-lg font-bold">Edit {editingTicket.ticket_number}</h2>
                 </div>
-                <button 
+                <button
                   onClick={() => setEditingTicket(null)}
-                  className="p-1 text-slate-500 hover:text-slate-300 transition-colors"
+                  className="p-1 text-slate-400 hover:text-white"
+                  aria-label="Close edit drawer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <form onSubmit={handleUpdateTicket} className="space-y-4">
+              <form id="edit-ticket-form" onSubmit={handleUpdateTicket} className="space-y-4">
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
                     Title
                   </label>
                   <input
                     type="text"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2 text-slate-200 focus:outline-none focus:border-indigo-500 text-xs"
+                    required
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2 text-slate-200 text-xs"
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
                   />
@@ -395,90 +450,115 @@ export default function HistoryDashboard() {
                   </label>
                   <textarea
                     rows={4}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2 text-slate-200 focus:outline-none focus:border-indigo-500 text-xs"
+                    required
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2 text-slate-200 text-xs"
                     value={editDescription}
                     onChange={(e) => setEditDescription(e.target.value)}
                   />
                 </div>
 
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Priority
-                  </label>
-                  <select
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-300 focus:outline-none text-xs"
-                    value={editPriority}
-                    onChange={(e) => setEditPriority(e.target.value)}
-                  >
-                    <option value="Low">Low</option>
-                    <option value="Medium">Medium</option>
-                    <option value="High">High</option>
-                  </select>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Priority (recalculates SLA)
+                    </label>
+                    <select
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 text-xs"
+                      value={editPriority}
+                      onChange={(e) => setEditPriority(e.target.value)}
+                    >
+                      {PRIORITIES.map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                      Category
+                    </label>
+                    <select
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 text-xs"
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value)}
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Category
+                    Status (Pending pauses SLA)
                   </label>
                   <select
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-300 focus:outline-none text-xs"
-                    value={editCategory}
-                    onChange={(e) => setEditCategory(e.target.value)}
-                  >
-                    <option value="Software">Software</option>
-                    <option value="Hardware">Hardware</option>
-                    <option value="Authentication">Authentication</option>
-                    <option value="Billing">Billing</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Status
-                  </label>
-                  <select
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-300 focus:outline-none text-xs"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 text-xs"
                     value={editStatus}
                     onChange={(e) => setEditStatus(e.target.value)}
                   >
-                    <option value="Open">Open</option>
-                    <option value="In Progress">In Progress</option>
-                    <option value="Closed">Closed</option>
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
                   </select>
                 </div>
 
-                {updateStatus === 'error' && (
-                  <div className="p-2.5 bg-red-950/20 border border-red-900/40 text-red-400 text-[10px] rounded-lg">
-                    Failed to save changes. Try checking server logs.
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Transition Note (optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Reason for status change or SLA pause"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2 text-slate-200 text-xs"
+                    value={editStatusNote}
+                    onChange={(e) => setEditStatusNote(e.target.value)}
+                  />
+                </div>
+
+                {updateStatus === "error" && (
+                  <div role="alert" className="p-2.5 bg-red-950 border border-red-800 text-red-200 text-xs rounded-lg">
+                    {updateError}
                   </div>
                 )}
 
-                {updateStatus === 'success' && (
-                  <div className="p-2.5 bg-green-950/20 border border-green-900/40 text-green-400 text-[10px] rounded-lg">
+                {updateStatus === "success" && (
+                  <div className="p-2.5 bg-emerald-950 border border-emerald-800 text-emerald-200 text-xs rounded-lg">
                     Changes saved successfully!
                   </div>
                 )}
               </form>
             </div>
 
-            <div className="border-t border-slate-800 pt-4 flex gap-3">
-              <button 
+            <div className="border-t border-slate-800 pt-4 mt-6 flex gap-3">
+              <button
+                type="button"
                 onClick={() => setEditingTicket(null)}
-                className="flex-1 py-2.5 px-4 bg-slate-950 border border-slate-800 rounded-lg text-slate-400 hover:text-slate-300 text-xs font-bold"
+                className="flex-1 py-2.5 px-4 bg-slate-950 border border-slate-800 rounded-lg text-slate-300 text-xs font-bold"
               >
                 Cancel
               </button>
-              <button 
-                onClick={handleUpdateTicket}
-                disabled={updateStatus === 'updating'}
-                className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
+              <button
+                type="submit"
+                form="edit-ticket-form"
+                disabled={updateStatus === "updating"}
+                className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold"
               >
-                {updateStatus === 'updating' ? 'Saving...' : 'Save Changes'}
+                {updateStatus === "updating" ? "Saving..." : "Save Changes"}
               </button>
             </div>
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+export default function HistoryDashboard() {
+  return (
+    <ProtectedRoute allowedRoles={["agent", "admin"]}>
+      <HistoryDashboardContent />
+    </ProtectedRoute>
   );
 }

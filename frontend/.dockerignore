@@ -1,0 +1,8 @@
+node_modules
+.next
+.env
+.env.*
+.git
+*.tsbuildinfo
+*.log
+npm-debug.log*

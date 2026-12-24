@@ -1,10 +1,34 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Search, Filter, Play, Pause, Zap, CheckCircle2, AlertTriangle, 
-  Clock, Shield, Send, RefreshCw, ChevronRight, User, Terminal, Copy, Check
-} from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import {
+  Search,
+  Zap,
+  Shield,
+  RefreshCw,
+  Terminal,
+  Copy,
+  Check,
+  AlertCircle,
+  Clock,
+  UserCheck,
+  CheckCircle2,
+  Send,
+  Lock,
+  MessageSquare,
+  Save,
+  History,
+  ArrowUpRight,
+} from "lucide-react";
+import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { apiFetch } from "@/lib/api";
+import {
+  DEPARTMENTS,
+  PRIORITIES,
+  STATUSES,
+  formatLocalDateTime,
+  formatRelativeRemaining,
+} from "@/lib/constants";
 
 interface TicketRecord {
   ticket_id: string;
@@ -17,171 +41,404 @@ interface TicketRecord {
   sentiment: string;
   customer_emotion: string;
   assigned_team: string;
+  assigned_agent_id?: string | null;
+  assigned_agent_name?: string | null;
   summary: string;
   suggested_resolution: string;
+  resolution_notes?: string | null;
   can_auto_resolve: boolean;
   runbook_action: string;
   runbook_status: string;
   sla_due_at: string | null;
   sla_breached: boolean;
+  sla_paused_at: string | null;
+  sla_resolved_at?: string | null;
   created_at: string;
   transcript_id: string | null;
+  audio_available: boolean;
   file_name: string | null;
   raw_text: string | null;
-  detailed_payload: any | null;
+  detailed_payload: {
+    duration?: number | null;
+    language?: string | null;
+    words?: Array<{ word: string; start: number; end: number }>;
+  } | null;
 }
 
-export default function AgentCommandCenter() {
+interface AgentOption {
+  id: string;
+  fullName: string;
+  email: string;
+  department: string;
+  role: string;
+}
+
+interface TicketComment {
+  id: string;
+  author_name?: string | null;
+  author_role?: string | null;
+  body: string;
+  is_internal: boolean;
+  created_at: string;
+}
+
+interface StatusHistoryEntry {
+  id: string;
+  from_status?: string | null;
+  to_status: string;
+  note?: string | null;
+  changed_by_name?: string | null;
+  created_at: string;
+}
+
+const RESOLVED_STATUS_SET = new Set(["Resolved", "Resolved (Autonomous)", "Closed"]);
+
+function AgentCommandCenterContent() {
   const [tickets, setTickets] = useState<TicketRecord[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<TicketRecord | null>(null);
   const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterPriority, setFilterPriority] = useState('All');
-  const [filterStatus, setFilterStatus] = useState('All');
+  const [error, setError] = useState<string | null>(null);
 
-  // Audio Playback & Scrubbing
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterPriority, setFilterPriority] = useState("All");
+  const [filterStatus, setFilterStatus] = useState("All");
+
+  // Agents directory for assignment
+  const [agents, setAgents] = useState<AgentOption[]>([]);
+
+  // Active ticket comments & history
+  const [comments, setComments] = useState<TicketComment[]>([]);
+  const [statusHistory, setStatusHistory] = useState<StatusHistoryEntry[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Triage & lifecycle controls
+  const [editPriority, setEditPriority] = useState("Medium");
+  const [editStatus, setEditStatus] = useState("Open");
+  const [statusNote, setStatusNote] = useState("");
+  const [resolutionNotes, setResolutionNotes] = useState("");
+  const [isSavingTriage, setIsSavingTriage] = useState(false);
+  const [triageMessage, setTriageMessage] = useState<string | null>(null);
+  const [triageError, setTriageError] = useState<string | null>(null);
+
+  // Assignment controls
+  const [assignTeam, setAssignTeam] = useState<string>(DEPARTMENTS[3]);
+  const [assignUserId, setAssignUserId] = useState<string>("");
+  const [assignReason, setAssignReason] = useState("");
+  const [isAssigning, setIsAssigning] = useState(false);
+  const [assignMessage, setAssignMessage] = useState<string | null>(null);
+  const [assignError, setAssignError] = useState<string | null>(null);
+
+  // Comment & Internal Note composer
+  const [commentBody, setCommentBody] = useState("");
+  const [isInternalNote, setIsInternalNote] = useState(false);
+  const [isPostingComment, setIsPostingComment] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [commentSuccess, setCommentSuccess] = useState<string | null>(null);
+
+  // Real <audio> playback state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [activeWordIdx, setActiveWordIdx] = useState<number | null>(null);
-  const audioIntervalRef = useRef<any>(null);
 
-  // Runbook Execution State
+  // Runbook execution state (reset on ticket change)
   const [isExecutingRunbook, setIsExecutingRunbook] = useState(false);
-  const [runbookSuccess, setRunbookSuccess] = useState(false);
   const [runbookLogs, setRunbookLogs] = useState<string[]>([]);
+  const [runbookError, setRunbookError] = useState<string | null>(null);
 
-  // AI Canned Replies
-  const [cannedReplies, setCannedReplies] = useState<any[]>([]);
+  // Canned replies
+  const [cannedReplies, setCannedReplies] = useState<Array<{ tone: string; badge?: string; content: string }>>([]);
+  const [replyError, setReplyError] = useState<string | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
-  const fetchTickets = async () => {
+  const fetchTickets = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch('/api/history');
-      if (!res.ok) throw new Error('Failed to load tickets');
-      const data = await res.json();
-      setTickets(data);
-      if (data.length > 0 && !selectedTicket) {
-        setSelectedTicket(data[0]);
-      } else if (selectedTicket) {
-        const updated = data.find((t: TicketRecord) => t.ticket_id === selectedTicket.ticket_id);
-        if (updated) setSelectedTicket(updated);
-      }
-    } catch (e) {
-      console.error(e);
+      const data = await apiFetch<{ tickets: TicketRecord[] }>("/api/history");
+      const list = Array.isArray(data.tickets) ? data.tickets : [];
+      setTickets(list);
+      setSelectedTicket((prev) => {
+        if (!prev) return list[0] || null;
+        return list.find((t) => t.ticket_id === prev.ticket_id) || list[0] || null;
+      });
+    } catch (err: any) {
+      setError(err?.message || "Failed to load tickets.");
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  const fetchAgents = useCallback(async () => {
+    try {
+      const data = await apiFetch<{ agents: AgentOption[] }>("/api/agents");
+      setAgents(Array.isArray(data.agents) ? data.agents : []);
+    } catch {
+      // Non-blocking: team assignment still works even if directory fails
+      setAgents([]);
+    }
+  }, []);
+
+  const fetchTicketDetails = useCallback(async (ticketId: string) => {
+    setDetailLoading(true);
+    setDetailError(null);
+    try {
+      const data = await apiFetch<{
+        ticket: TicketRecord;
+        comments: TicketComment[];
+        statusHistory: StatusHistoryEntry[];
+      }>(`/api/tickets/${ticketId}`);
+      setComments(Array.isArray(data.comments) ? data.comments : []);
+      setStatusHistory(Array.isArray(data.statusHistory) ? data.statusHistory : []);
+      if (data.ticket) {
+        setSelectedTicket((prev) => (prev && prev.ticket_id === ticketId ? { ...prev, ...data.ticket } : prev));
+        setEditPriority(data.ticket.priority);
+        setEditStatus(data.ticket.status);
+        setResolutionNotes(data.ticket.resolution_notes || "");
+        setAssignTeam(data.ticket.assigned_team || DEPARTMENTS[3]);
+        setAssignUserId(data.ticket.assigned_agent_id || "");
+      }
+    } catch (err: any) {
+      setDetailError(err?.message || "Failed to load ticket conversation and history.");
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     fetchTickets();
-  }, []);
+    fetchAgents();
+  }, [fetchTickets, fetchAgents]);
 
-  // Fetch AI replies when ticket changes
+  // Reset per-ticket states and load details + reply templates when selection changes
+  const selectedTicketId = selectedTicket?.ticket_id || null;
   useEffect(() => {
-    if (!selectedTicket) return;
+    setRunbookLogs([]);
+    setRunbookError(null);
+    setActiveWordIdx(null);
     setCannedReplies([]);
-    fetch(`/api/tickets/${selectedTicket.ticket_id}/generate-reply`, { method: 'POST' })
-      .then((res) => res.json())
+    setReplyError(null);
+    setTriageMessage(null);
+    setTriageError(null);
+    setAssignMessage(null);
+    setAssignError(null);
+    setCommentError(null);
+    setCommentSuccess(null);
+    setStatusNote("");
+    setAssignReason("");
+    setCommentBody("");
+    setComments([]);
+    setStatusHistory([]);
+
+    if (!selectedTicketId) return;
+
+    fetchTicketDetails(selectedTicketId);
+
+    let active = true;
+    apiFetch<{ replies: Array<{ tone: string; badge?: string; content: string }> }>(
+      `/api/tickets/${selectedTicketId}/generate-reply`,
+      { method: "POST" }
+    )
       .then((data) => {
-        if (data.replies) setCannedReplies(data.replies);
+        if (active && Array.isArray(data.replies)) setCannedReplies(data.replies);
       })
-      .catch(() => {});
-  }, [selectedTicket?.ticket_id]);
+      .catch((err: any) => {
+        if (active) setReplyError(err?.message || "Failed to load reply templates.");
+      });
 
-  // Audio player simulation timer
-  useEffect(() => {
-    if (isPlaying) {
-      audioIntervalRef.current = setInterval(() => {
-        setCurrentTime((prev) => {
-          const next = prev + 0.2;
-          if (next > 15) {
-            setIsPlaying(false);
-            return 0;
-          }
-          return parseFloat(next.toFixed(2));
-        });
-      }, 200);
-    } else {
-      if (audioIntervalRef.current) clearInterval(audioIntervalRef.current);
-    }
     return () => {
-      if (audioIntervalRef.current) clearInterval(audioIntervalRef.current);
+      active = false;
     };
-  }, [isPlaying]);
+  }, [selectedTicketId, fetchTicketDetails]);
 
-  // Synchronize words with currentTime
-  useEffect(() => {
-    if (!selectedTicket?.detailed_payload?.words) return;
-    const words = selectedTicket.detailed_payload.words;
-    const foundIdx = words.findIndex((w: any) => currentTime >= w.start && currentTime <= w.end);
-    if (foundIdx !== -1) setActiveWordIdx(foundIdx);
-  }, [currentTime, selectedTicket]);
+  const handleSaveTriage = async (overrideStatus?: string) => {
+    if (!selectedTicket) return;
+    const nextStatus = overrideStatus || editStatus;
+    setIsSavingTriage(true);
+    setTriageMessage(null);
+    setTriageError(null);
+    try {
+      const data = await apiFetch<{ ticket: TicketRecord }>(
+        `/api/tickets/${selectedTicket.ticket_id}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            priority: editPriority,
+            status: nextStatus,
+            status_note: statusNote.trim() || undefined,
+            resolution_notes:
+              RESOLVED_STATUS_SET.has(nextStatus) || resolutionNotes.trim()
+                ? resolutionNotes.trim() || null
+                : undefined,
+          }),
+        }
+      );
+      setEditStatus(data.ticket.status);
+      setEditPriority(data.ticket.priority);
+      setStatusNote("");
+      setTriageMessage(
+        overrideStatus === "Resolved"
+          ? `Ticket marked Resolved. SLA closed.`
+          : `Saved (${data.ticket.priority} / ${data.ticket.status}). SLA updated.`
+      );
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+    } catch (err: any) {
+      setTriageError(err?.message || "Failed to update ticket.");
+    } finally {
+      setIsSavingTriage(false);
+    }
+  };
+
+  const handleAssignTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket) return;
+    setIsAssigning(true);
+    setAssignMessage(null);
+    setAssignError(null);
+    try {
+      const data = await apiFetch<{ ticket: TicketRecord }>(
+        `/api/tickets/${selectedTicket.ticket_id}/assign`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            assignedTeam: assignTeam,
+            assignedUserId: assignUserId || null,
+            reason: assignReason.trim() || null,
+          }),
+        }
+      );
+      setAssignReason("");
+      setAssignMessage(
+        `Assigned to ${data.ticket.assigned_team}${
+          data.ticket.assigned_agent_name ? ` (${data.ticket.assigned_agent_name})` : ""
+        }.`
+      );
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+    } catch (err: any) {
+      setAssignError(err?.message || "Failed to assign ticket.");
+    } finally {
+      setIsAssigning(false);
+    }
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || !commentBody.trim()) return;
+    setIsPostingComment(true);
+    setCommentError(null);
+    setCommentSuccess(null);
+    try {
+      const data = await apiFetch<{ comment: TicketComment }>(
+        `/api/tickets/${selectedTicket.ticket_id}/comments`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            body: commentBody.trim(),
+            isInternal: isInternalNote,
+          }),
+        }
+      );
+      setComments((prev) => [...prev, data.comment]);
+      setCommentBody("");
+      setCommentSuccess(
+        data.comment.is_internal
+          ? "Internal note saved (hidden from employee)."
+          : "Public reply sent to employee."
+      );
+      await fetchTickets();
+    } catch (err: any) {
+      setCommentError(err?.message || "Failed to post message.");
+    } finally {
+      setIsPostingComment(false);
+    }
+  };
+
+  const handleAudioTimeUpdate = () => {
+    const el = audioRef.current;
+    const words = selectedTicket?.detailed_payload?.words;
+    if (!el || !words || words.length === 0) return;
+    const ct = el.currentTime;
+    const idx = words.findIndex((w) => ct >= w.start && ct <= w.end);
+    if (idx !== -1) setActiveWordIdx(idx);
+  };
 
   const handleWordClick = (startSec: number, idx: number) => {
-    setCurrentTime(startSec);
     setActiveWordIdx(idx);
-    setIsPlaying(true);
+    if (audioRef.current) {
+      audioRef.current.currentTime = Math.max(0, startSec);
+      audioRef.current.play().catch(() => {});
+    }
   };
 
   const handleExecuteRunbook = async () => {
-    if (!selectedTicket) return;
+    if (!selectedTicket || !selectedTicket.runbook_action || selectedTicket.runbook_action === "none") return;
     setIsExecutingRunbook(true);
-    setRunbookLogs(['Initializing secure connection to endpoint agent...']);
-
-    setTimeout(() => {
-      setRunbookLogs((prev) => [...prev, 'Validating execution policy & employee permissions...']);
-    }, 600);
-
-    setTimeout(() => {
-      setRunbookLogs((prev) => [...prev, `Executing runbook action: "${selectedTicket.runbook_action}"...`]);
-    }, 1200);
+    setRunbookError(null);
+    setRunbookLogs([`Submitting allowlisted runbook "${selectedTicket.runbook_action}"...`]);
 
     try {
-      const res = await fetch('/api/runbooks/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const result = await apiFetch<{
+        executionMode: string;
+        message: string;
+        runbook: { actionSteps: string[] };
+      }>("/api/runbooks/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ticketId: selectedTicket.ticket_id,
-          runbookAction: selectedTicket.runbook_action || 'flush_dns_vpn',
+          runbookAction: selectedTicket.runbook_action,
         }),
       });
 
-      if (!res.ok) throw new Error('Runbook execution failed');
-      const result = await res.json();
-
-      setTimeout(() => {
-        setRunbookLogs((prev) => [...prev, 'Remediation completed successfully! Service health check: 200 OK']);
-        setRunbookSuccess(true);
-        setIsExecutingRunbook(false);
-        fetchTickets();
-      }, 1800);
+      const steps = Array.isArray(result.runbook?.actionSteps) ? result.runbook.actionSteps : [];
+      setRunbookLogs([
+        `Mode: ${result.executionMode.toUpperCase()}`,
+        ...steps,
+        result.message,
+      ]);
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
     } catch (err: any) {
+      const msg = err?.message || "Runbook execution failed.";
+      setRunbookError(msg);
+      setRunbookLogs((prev) => [...prev, `Error: ${msg}`]);
+    } finally {
       setIsExecutingRunbook(false);
-      setRunbookLogs((prev) => [...prev, `Error: ${err.message}`]);
     }
   };
 
   const copyReply = (text: string, idx: number) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(text).catch(() => {});
     setCopiedIdx(idx);
     setTimeout(() => setCopiedIdx(null), 2000);
   };
 
+  const useTemplateInReply = (text: string) => {
+    setIsInternalNote(false);
+    setCommentBody(text);
+    setCommentError(null);
+    setCommentSuccess("Template loaded into Public Reply composer.");
+  };
+
   const filteredTickets = tickets.filter((t) => {
-    const matchSearch = (t.title + t.ticket_number + t.category).toLowerCase().includes(searchQuery.toLowerCase());
-    const matchPriority = filterPriority === 'All' || t.priority === filterPriority;
-    const matchStatus = filterStatus === 'All' || t.status.includes(filterStatus);
+    const q = searchQuery.toLowerCase();
+    const matchSearch =
+      !q || (t.title + t.ticket_number + t.category + (t.assigned_team || "")).toLowerCase().includes(q);
+    const matchPriority = filterPriority === "All" || t.priority === filterPriority;
+    const matchStatus = filterStatus === "All" || t.status === filterStatus;
     return matchSearch && matchPriority && matchStatus;
   });
 
+  const isSelectedResolved = Boolean(
+    selectedTicket && RESOLVED_STATUS_SET.has(selectedTicket.status)
+  );
+
   return (
     <div className="space-y-4">
-      {/* Top Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-900/40 border border-slate-800 rounded-xl px-5 py-3.5 backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-900 border border-slate-800 rounded-xl px-5 py-3.5">
         <div className="flex items-center gap-3">
-          <div className="p-2 bg-indigo-950/80 border border-indigo-700/60 rounded-lg text-indigo-400">
+          <div className="p-2 bg-indigo-950 border border-indigo-700/60 rounded-lg text-indigo-400">
             <Terminal className="w-5 h-5" />
           </div>
           <div>
@@ -192,32 +449,46 @@ export default function AgentCommandCenter() {
               </span>
             </h1>
             <p className="text-xs text-slate-400">
-              3-Pane Triage Console • Audio Scrubbing • Zero-Touch Runbooks
+              3-Pane Triage Console • Assignment, SLA & Lifecycle • Internal Notes & Public Replies • Runbooks (Simulated)
             </p>
           </div>
         </div>
 
         <button
-          onClick={fetchTickets}
-          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-300 flex items-center gap-1.5 transition-all"
+          onClick={() => {
+            fetchTickets();
+            fetchAgents();
+            if (selectedTicketId) fetchTicketDetails(selectedTicketId);
+          }}
+          disabled={loading}
+          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
         >
-          <RefreshCw className="w-3.5 h-3.5" />
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>Sync Queue</span>
         </button>
       </div>
 
-      {/* 3-Pane Command Console Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 h-[calc(100vh-230px)] min-h-[640px]">
-        
-        {/* PANE 1: Ticket Queue (3 Cols) */}
-        <div className="lg:col-span-3 bg-slate-900/60 border border-slate-800 rounded-2xl flex flex-col overflow-hidden backdrop-blur-md shadow-xl">
-          {/* Filters */}
-          <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
+      {error && (
+        <div role="alert" className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4" />
+            {error}
+          </span>
+          <button onClick={fetchTickets} className="px-3 py-1 rounded bg-red-600 text-white font-semibold">
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:h-[calc(100vh-230px)] lg:min-h-[680px]">
+        {/* PANE 1: Ticket Queue */}
+        <div className="lg:col-span-3 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl max-h-[520px] lg:max-h-none">
+          <div className="p-3.5 border-b border-slate-800 space-y-2.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
               <input
                 type="text"
-                placeholder="Search tickets or ID..."
+                placeholder="Search tickets, team or ID..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
@@ -228,171 +499,185 @@ export default function AgentCommandCenter() {
               <select
                 value={filterPriority}
                 onChange={(e) => setFilterPriority(e.target.value)}
-                className="w-1/2 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-300 focus:outline-none focus:border-indigo-500"
+                className="w-1/2 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-200"
               >
                 <option value="All">All Priorities</option>
-                <option value="Critical">Critical</option>
-                <option value="High">High</option>
-                <option value="Medium">Medium</option>
+                {PRIORITIES.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
               </select>
 
               <select
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
-                className="w-1/2 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-300 focus:outline-none focus:border-indigo-500"
+                className="w-1/2 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[11px] text-slate-200"
               >
                 <option value="All">All Statuses</option>
-                <option value="Open">Open</option>
-                <option value="Resolved">Resolved</option>
+                {STATUSES.map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
               </select>
             </div>
           </div>
 
-          {/* Ticket List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/50 p-2 space-y-1.5 custom-scrollbar">
-            {filteredTickets.map((t) => {
-              const isSelected = selectedTicket?.ticket_id === t.ticket_id;
-              const isResolved = t.status.includes('Resolved');
-              return (
-                <div
-                  key={t.ticket_id}
-                  onClick={() => setSelectedTicket(t)}
-                  className={`p-3 rounded-xl cursor-pointer transition-all border ${
-                    isSelected
-                      ? 'bg-indigo-950/40 border-indigo-600/70 shadow-md shadow-indigo-900/20'
-                      : 'bg-slate-950/40 border-slate-800/40 hover:bg-slate-800/40'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] font-mono font-bold text-slate-400">
-                      {t.ticket_number}
-                    </span>
-                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                      t.priority === 'Critical'
-                        ? 'bg-red-950 text-red-400 border border-red-800'
-                        : t.priority === 'High'
-                        ? 'bg-amber-950 text-amber-400 border border-amber-800'
-                        : 'bg-blue-950 text-blue-400 border border-blue-800'
-                    }`}>
-                      {t.priority}
-                    </span>
-                  </div>
-
-                  <h3 className="text-xs font-bold text-slate-100 line-clamp-1 mb-1">
-                    {t.title}
-                  </h3>
-
-                  <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span className="truncate max-w-[100px]">{t.category}</span>
-                    <span className={`px-1.5 py-0.5 rounded font-semibold ${
-                      isResolved
-                        ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                        : 'text-slate-400'
-                    }`}>
-                      {isResolved ? 'Resolved' : 'Open'}
-                    </span>
-                  </div>
-
-                  {t.can_auto_resolve && !isResolved && (
-                    <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-400 font-bold bg-emerald-950/30 px-1.5 py-0.5 rounded border border-emerald-800/40">
-                      <Zap className="w-3 h-3 fill-current" />
-                      <span>Zero-Touch Ready</span>
+          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+            {loading ? (
+              <div className="py-10 text-center text-xs text-slate-400">Loading queue...</div>
+            ) : filteredTickets.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                No tickets match the current filters.
+              </div>
+            ) : (
+              filteredTickets.map((t) => {
+                const isSelected = selectedTicket?.ticket_id === t.ticket_id;
+                const isResolved = RESOLVED_STATUS_SET.has(t.status);
+                return (
+                  <div
+                    key={t.ticket_id}
+                    onClick={() => setSelectedTicket(t)}
+                    className={`p-3 rounded-xl cursor-pointer transition-all border ${
+                      isSelected
+                        ? "bg-indigo-950/60 border-indigo-500"
+                        : "bg-slate-950/60 border-slate-800 hover:bg-slate-800/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[10px] font-mono font-bold text-slate-300">
+                        {t.ticket_number}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          t.priority === "Critical"
+                            ? "bg-red-950 text-red-300 border border-red-800"
+                            : t.priority === "High"
+                            ? "bg-amber-950 text-amber-300 border border-amber-800"
+                            : "bg-blue-950 text-blue-300 border border-blue-800"
+                        }`}
+                      >
+                        {t.priority}
+                      </span>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                    <h3 className="text-xs font-bold text-slate-100 line-clamp-1 mb-1">
+                      {t.title}
+                    </h3>
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span className="truncate max-w-[110px]">{t.assigned_team || t.category}</span>
+                      <span className={isResolved ? "text-emerald-400 font-semibold" : "text-slate-300"}>
+                        {t.status}
+                      </span>
+                    </div>
+                    {t.can_auto_resolve && !isResolved && (
+                      <div className="mt-2 flex items-center gap-1 text-[10px] text-emerald-400 font-bold bg-emerald-950/50 px-1.5 py-0.5 rounded border border-emerald-800/50">
+                        <Zap className="w-3 h-3" />
+                        <span>Runbook Ready (Simulated)</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
 
-        {/* PANE 2: Ticket Details & Synchronized Audio Scrubbing (5 Cols) */}
-        <div className="lg:col-span-5 bg-slate-900/60 border border-slate-800 rounded-2xl flex flex-col overflow-hidden backdrop-blur-md shadow-xl">
+        {/* PANE 2: Details, Audio, Transcript, Comments & Internal Notes */}
+        <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl">
           {selectedTicket ? (
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 custom-scrollbar">
-              
-              {/* Header */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
               <div className="border-b border-slate-800 pb-4">
-                <div className="flex items-center gap-2 mb-1.5">
-                  <span className="text-xs font-mono font-bold text-indigo-400 bg-indigo-950 px-2 py-0.5 rounded border border-indigo-800">
+                <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                  <span className="text-xs font-mono font-bold text-indigo-300 bg-indigo-950 px-2 py-0.5 rounded border border-indigo-800">
                     {selectedTicket.ticket_number}
                   </span>
-                  <span className="text-xs px-2 py-0.5 rounded font-semibold bg-slate-800 text-slate-300">
+                  <span className="text-xs px-2 py-0.5 rounded font-semibold bg-slate-800 text-slate-200">
                     {selectedTicket.category}
                   </span>
-                  <span className="text-xs text-slate-500 ml-auto">
-                    {new Date(selectedTicket.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  <span className={`text-xs px-2 py-0.5 rounded font-semibold ${
+                    isSelectedResolved
+                      ? "bg-emerald-950 text-emerald-300 border border-emerald-800"
+                      : "bg-slate-800 text-slate-300"
+                  }`}>
+                    {selectedTicket.status}
+                  </span>
+                  <span className="text-[11px] text-slate-400 ml-auto">
+                    {formatLocalDateTime(selectedTicket.created_at)}
                   </span>
                 </div>
                 <h2 className="text-lg font-extrabold text-white leading-tight">
                   {selectedTicket.title}
                 </h2>
-              </div>
-
-              {/* Synchronized Audio Scrubber Player */}
-              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                    <span>🎙️</span>
-                    <span>Synchronized Call Audio</span>
+                <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                  <span>
+                    Team: <strong className="text-slate-200">{selectedTicket.assigned_team || "Unassigned"}</strong>
                   </span>
-                  <span className="text-xs font-mono font-semibold text-slate-400">
-                    {currentTime.toFixed(1)}s / 15.0s
+                  <span>
+                    Agent: <strong className="text-cyan-300">{selectedTicket.assigned_agent_name || "Unassigned"}</strong>
                   </span>
                 </div>
+                {selectedTicket.sla_due_at && (
+                  <p className={`text-[11px] mt-1.5 flex items-center gap-1.5 ${
+                    selectedTicket.sla_breached && !isSelectedResolved
+                      ? "text-red-400 font-bold"
+                      : "text-slate-400"
+                  }`}>
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>
+                      SLA due {formatLocalDateTime(selectedTicket.sla_due_at)} ({formatRelativeRemaining(selectedTicket.sla_due_at)})
+                      {selectedTicket.sla_paused_at ? " • PAUSED" : ""}
+                      {isSelectedResolved ? (selectedTicket.sla_breached ? " • RESOLVED PAST SLA" : " • SLA MET") : ""}
+                    </span>
+                  </p>
+                )}
+              </div>
 
-                {/* Progress bar */}
-                <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden relative cursor-pointer"
-                     onClick={(e) => {
-                       const rect = e.currentTarget.getBoundingClientRect();
-                       const ratio = (e.clientX - rect.left) / rect.width;
-                       setCurrentTime(parseFloat((ratio * 15).toFixed(2)));
-                     }}>
-                  <div 
-                    className="bg-indigo-500 h-full transition-all duration-100"
-                    style={{ width: `${(currentTime / 15) * 100}%` }}
+              {/* Real Audio Playback (raw audio is restricted & not anonymized) */}
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                    Call Audio Recording
+                  </span>
+                  <span className="text-[10px] text-amber-300 font-mono">
+                    Raw audio (restricted access)
+                  </span>
+                </div>
+                {selectedTicket.transcript_id && selectedTicket.audio_available ? (
+                  <audio
+                    ref={audioRef}
+                    controls
+                    onTimeUpdate={handleAudioTimeUpdate}
+                    src={`/api/transcripts/${selectedTicket.transcript_id}/audio`}
+                    className="w-full h-9"
                   />
-                </div>
-
-                <div className="flex items-center justify-between">
-                  <button
-                    onClick={() => setIsPlaying(!isPlaying)}
-                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-md"
-                  >
-                    {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-                    <span>{isPlaying ? 'Pause Audio' : 'Play Stream'}</span>
-                  </button>
-
-                  <span className="text-[11px] text-slate-500">
-                    Click any word below to jump playback
-                  </span>
-                </div>
+                ) : (
+                  <p className="text-xs text-slate-400 italic py-1">
+                    No stored audio file is available for this ticket.
+                  </p>
+                )}
               </div>
 
-              {/* Interactive Synchronized Word Transcript */}
+              {/* Word-Synced PII-Redacted Transcript */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                    <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Live Transcript (Word-Synced)</span>
-                  </span>
-                </div>
-
-                <div className="p-4 bg-slate-950/70 border border-slate-800/80 rounded-xl leading-relaxed text-xs text-slate-300 max-h-48 overflow-y-auto">
-                  {selectedTicket.detailed_payload?.words ? (
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Redacted Transcript</span>
+                </span>
+                <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl leading-relaxed text-xs text-slate-300 max-h-40 overflow-y-auto">
+                  {selectedTicket.detailed_payload?.words &&
+                  selectedTicket.detailed_payload.words.length > 0 ? (
                     <div className="flex flex-wrap gap-1">
-                      {selectedTicket.detailed_payload.words.map((w: any, idx: number) => {
+                      {selectedTicket.detailed_payload.words.map((w, idx) => {
                         const isActive = activeWordIdx === idx;
-                        const isRedacted = w.word.includes('[REDACTED');
+                        const isRedacted = typeof w.word === "string" && w.word.includes("[REDACTED");
                         return (
                           <span
                             key={idx}
                             onClick={() => handleWordClick(w.start, idx)}
+                            title={`${w.start}s - ${w.end}s`}
                             className={`px-1 py-0.5 rounded cursor-pointer transition-all ${
                               isActive
-                                ? 'bg-indigo-600 text-white font-bold scale-105 shadow-sm'
+                                ? "bg-indigo-600 text-white font-bold"
                                 : isRedacted
-                                ? 'bg-red-950 text-red-300 font-mono border border-red-800/50'
-                                : 'hover:bg-slate-800 text-slate-300'
+                                ? "bg-red-950 text-red-300 font-mono border border-red-800"
+                                : "hover:bg-slate-800 text-slate-300"
                             }`}
                           >
                             {w.word}
@@ -406,91 +691,426 @@ export default function AgentCommandCenter() {
                 </div>
               </div>
 
-              {/* Problem Description & Sentiment Box */}
-              <div className="p-4 bg-slate-950/50 border border-slate-800 rounded-xl space-y-2">
+              <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Extracted Problem Description
+                    Description
                   </span>
                   <span className="text-xs text-amber-400 font-semibold">
-                    Sentiment: {selectedTicket.sentiment} ({selectedTicket.customer_emotion})
+                    {selectedTicket.sentiment} ({selectedTicket.customer_emotion})
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
+                <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
                   {selectedTicket.description}
                 </p>
               </div>
 
-              {/* Suggested Resolution */}
-              <div className="p-4 bg-indigo-950/20 border border-indigo-800/30 rounded-xl space-y-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-                  AI Action Checklist
-                </span>
-                <p className="text-xs text-slate-300 whitespace-pre-line font-medium leading-relaxed">
-                  {selectedTicket.suggested_resolution}
-                </p>
+              {selectedTicket.resolution_notes && (
+                <div className="p-3.5 bg-emerald-950/30 border border-emerald-800/50 rounded-xl space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    Resolution Notes
+                  </span>
+                  <p className="text-xs text-emerald-100 whitespace-pre-line">
+                    {selectedTicket.resolution_notes}
+                  </p>
+                </div>
+              )}
+
+              {/* Comments & Internal Notes Thread */}
+              <div className="space-y-3 border-t border-slate-800 pt-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Conversation & Internal Notes ({comments.length})</span>
+                  </span>
+                  {detailLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-400" />}
+                </div>
+
+                {detailError && (
+                  <p role="alert" className="text-xs text-red-300 bg-red-950/60 border border-red-800 rounded-lg p-2.5">
+                    {detailError}
+                  </p>
+                )}
+
+                {comments.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic bg-slate-950 border border-slate-800 rounded-xl p-3">
+                    No replies or internal notes yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {comments.map((c) => (
+                      <div
+                        key={c.id}
+                        className={`p-3 rounded-xl border space-y-1 ${
+                          c.is_internal
+                            ? "bg-amber-950/40 border-amber-700/70"
+                            : "bg-slate-950 border-slate-800"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-slate-200">{c.author_name || "User"}</span>
+                            <span className="uppercase text-cyan-400 font-semibold">{c.author_role || "user"}</span>
+                            {c.is_internal ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-900/70 text-amber-200 border border-amber-700 font-bold">
+                                <Lock className="w-2.5 h-2.5" />
+                                INTERNAL NOTE
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold">
+                                PUBLIC
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-slate-500">{formatLocalDateTime(c.created_at)}</span>
+                        </div>
+                        <p className="text-xs text-slate-200 whitespace-pre-wrap">{c.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Reply / Internal Note Composer */}
+                <form onSubmit={handlePostComment} className="space-y-2 bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsInternalNote(false);
+                        setCommentSuccess(null);
+                        setCommentError(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                        !isInternalNote
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Send className="w-3 h-3" />
+                      <span>Public Reply</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsInternalNote(true);
+                        setCommentSuccess(null);
+                        setCommentError(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                        isInternalNote
+                          ? "bg-amber-600 text-white"
+                          : "bg-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Lock className="w-3 h-3" />
+                      <span>Internal Note</span>
+                    </button>
+                    {isInternalNote && (
+                      <span className="text-[10px] text-amber-300 ml-auto">Hidden from employee</span>
+                    )}
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    value={commentBody}
+                    onChange={(e) => setCommentBody(e.target.value)}
+                    placeholder={
+                      isInternalNote
+                        ? "Write a private diagnostic note for agents/admins..."
+                        : "Write a public reply visible to the employee..."
+                    }
+                    className={`w-full px-3 py-2 rounded-lg bg-slate-900 border text-xs text-white placeholder-slate-500 focus:outline-none resize-none ${
+                      isInternalNote
+                        ? "border-amber-700/80 focus:border-amber-500"
+                        : "border-slate-700 focus:border-indigo-500"
+                    }`}
+                  />
+
+                  {commentError && (
+                    <p role="alert" className="text-[11px] text-red-300">{commentError}</p>
+                  )}
+                  {commentSuccess && (
+                    <p role="status" className="text-[11px] text-emerald-300">{commentSuccess}</p>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={isPostingComment || !commentBody.trim()}
+                      className={`px-3.5 py-1.5 rounded-lg text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 ${
+                        isInternalNote
+                          ? "bg-amber-600 hover:bg-amber-500"
+                          : "bg-indigo-600 hover:bg-indigo-500"
+                      }`}
+                    >
+                      {isPostingComment ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : isInternalNote ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isInternalNote ? "Save Note" : "Send Reply"}</span>
+                    </button>
+                  </div>
+                </form>
               </div>
 
+              {/* Compact Status History */}
+              {statusHistory.length > 0 && (
+                <div className="space-y-2 border-t border-slate-800 pt-4">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5" />
+                    <span>Status History</span>
+                  </span>
+                  <div className="space-y-1">
+                    {statusHistory.map((h) => (
+                      <div key={h.id} className="text-[11px] text-slate-300 flex flex-wrap justify-between gap-2 bg-slate-950/70 rounded-lg px-3 py-1.5 border border-slate-800/70">
+                        <span>
+                          {h.from_status ? `${h.from_status} → ` : ""}
+                          <strong className="text-white">{h.to_status}</strong>
+                          {h.note ? ` — ${h.note}` : ""}
+                        </span>
+                        <span className="text-slate-500">{formatLocalDateTime(h.created_at)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="flex-1 flex items-center justify-center text-slate-500 text-xs">
-              Select a ticket from the left queue to view details
+            <div className="flex-1 flex items-center justify-center text-slate-400 text-xs p-8">
+              Select a ticket from the queue to inspect details.
             </div>
           )}
         </div>
 
-        {/* PANE 3: Cognitive Copilot & Runbook Execution (4 Cols) */}
-        <div className="lg:col-span-4 bg-slate-900/60 border border-slate-800 rounded-2xl flex flex-col overflow-hidden backdrop-blur-md shadow-xl p-5 space-y-5">
+        {/* PANE 3: Triage Controls, Assignment, Runbooks & Reply Templates */}
+        <div className="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl p-5">
           {selectedTicket ? (
-            <div className="flex-1 overflow-y-auto space-y-5 custom-scrollbar">
-              
-              {/* Zero-Touch Runbook Card */}
-              <div className="p-4 bg-gradient-to-br from-indigo-950/60 via-slate-900 to-slate-950 border border-indigo-700/50 rounded-xl space-y-3 shadow-lg">
+            <div className="flex-1 overflow-y-auto space-y-5">
+              {/* Priority, Status & Resolution */}
+              <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                    Triage & Lifecycle
+                  </span>
+                  {selectedTicket.sla_paused_at && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
+                      SLA PAUSED
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">Priority</label>
+                    <select
+                      value={editPriority}
+                      onChange={(e) => setEditPriority(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      {PRIORITIES.map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-400 mb-1">Status</label>
+                    <select
+                      value={editStatus}
+                      onChange={(e) => setEditStatus(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                    >
+                      {STATUSES.map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-1">
+                    Status / SLA Note (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={statusNote}
+                    onChange={(e) => setStatusNote(e.target.value)}
+                    placeholder="e.g. Waiting for VPN client logs..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-1">
+                    Resolution Notes
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={resolutionNotes}
+                    onChange={(e) => setResolutionNotes(e.target.value)}
+                    placeholder="Document root cause or fix steps..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 resize-none"
+                  />
+                </div>
+
+                {triageError && (
+                  <p role="alert" className="text-[11px] text-red-300 bg-red-950/70 border border-red-800 rounded p-2">
+                    {triageError}
+                  </p>
+                )}
+                {triageMessage && (
+                  <p role="status" className="text-[11px] text-emerald-300 bg-emerald-950/60 border border-emerald-800 rounded p-2">
+                    {triageMessage}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingTriage}
+                    onClick={() => handleSaveTriage()}
+                    className="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                  >
+                    {isSavingTriage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>Save Changes</span>
+                  </button>
+                  {!isSelectedResolved && (
+                    <button
+                      type="button"
+                      disabled={isSavingTriage}
+                      onClick={() => handleSaveTriage("Resolved")}
+                      className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Resolve</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Ticket Assignment */}
+              <form onSubmit={handleAssignTicket} className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-3">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-300">
+                  <UserCheck className="w-4 h-4 text-indigo-400" />
+                  <span>Assignment</span>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-1">Team</label>
+                  <select
+                    value={assignTeam}
+                    onChange={(e) => setAssignTeam(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                  >
+                    {DEPARTMENTS.map((team) => (
+                      <option key={team} value={team}>{team}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-1">Assigned Agent</label>
+                  <select
+                    value={assignUserId}
+                    onChange={(e) => setAssignUserId(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="">Unassigned (Team queue)</option>
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.fullName} ({a.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <input
+                  type="text"
+                  value={assignReason}
+                  onChange={(e) => setAssignReason(e.target.value)}
+                  placeholder="Assignment reason (optional)"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+
+                {assignError && (
+                  <p role="alert" className="text-[11px] text-red-300 bg-red-950/70 border border-red-800 rounded p-2">
+                    {assignError}
+                  </p>
+                )}
+                {assignMessage && (
+                  <p role="status" className="text-[11px] text-emerald-300 bg-emerald-950/60 border border-emerald-800 rounded p-2">
+                    {assignMessage}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isAssigning}
+                  className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                >
+                  {isAssigning ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
+                  <span>Assign Ticket</span>
+                </button>
+              </form>
+
+              {/* Simulated Runbook */}
+              <div className="p-4 bg-gradient-to-br from-indigo-950/80 via-slate-900 to-slate-950 border border-indigo-700/60 rounded-xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-300">
-                    <Zap className="w-4 h-4 text-indigo-400 fill-current" />
-                    <span>Autonomous Self-Healing</span>
+                    <Zap className="w-4 h-4 text-indigo-400" />
+                    <span>Runbook (Simulated)</span>
                   </div>
-                  <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
-                    selectedTicket.status.includes('Resolved')
-                      ? 'bg-emerald-950 text-emerald-400 border border-emerald-800'
-                      : 'bg-indigo-950 text-indigo-300 border border-indigo-800'
-                  }`}>
-                    {selectedTicket.status.includes('Resolved') ? 'COMPLETED' : 'READY'}
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                      isSelectedResolved
+                        ? "bg-emerald-950 text-emerald-300 border border-emerald-800"
+                        : "bg-indigo-950 text-indigo-200 border border-indigo-800"
+                    }`}
+                  >
+                    {isSelectedResolved ? "RESOLVED" : "READY"}
                   </span>
                 </div>
 
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  {selectedTicket.can_auto_resolve 
-                    ? `Candidate detected for automated action: "${selectedTicket.runbook_action}". Resolves ticket with zero human intervention.`
-                    : 'This issue requires on-site hardware or manual engineering intervention.'}
+                  {selectedTicket.can_auto_resolve && selectedTicket.runbook_action !== "none"
+                    ? `Allowlisted playbook: "${selectedTicket.runbook_action}". Phase 1 logs a simulated execution (no live endpoint command runs).`
+                    : "Manual engineering intervention required for this ticket."}
                 </p>
 
-                {selectedTicket.can_auto_resolve && !selectedTicket.status.includes('Resolved') && (
-                  <button
-                    disabled={isExecutingRunbook}
-                    onClick={handleExecuteRunbook}
-                    className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/40 transition-all active:scale-[0.98]"
-                  >
-                    {isExecutingRunbook ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Remediating Endpoint...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Zap className="w-3.5 h-3.5 fill-current" />
-                        <span>Execute Autonomous Runbook</span>
-                      </>
-                    )}
-                  </button>
+                {runbookError && (
+                  <div role="alert" className="p-2 rounded bg-red-950 border border-red-800 text-red-200 text-[11px]">
+                    {runbookError}
+                  </div>
                 )}
 
-                {/* Live Console Logs */}
+                {selectedTicket.can_auto_resolve &&
+                  selectedTicket.runbook_action !== "none" &&
+                  !isSelectedResolved && (
+                    <button
+                      disabled={isExecutingRunbook}
+                      onClick={handleExecuteRunbook}
+                      className="w-full py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
+                    >
+                      {isExecutingRunbook ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Running Playbook...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>Run Simulated Playbook</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
                 {runbookLogs.length > 0 && (
                   <div className="p-2.5 bg-black/80 border border-slate-800 rounded-lg space-y-1 font-mono text-[10px] text-emerald-400">
                     {runbookLogs.map((log, idx) => (
-                      <div key={idx} className="leading-tight">
+                      <div key={idx} className="leading-snug">
                         <span className="text-slate-500">$ </span>
                         {log}
                       </div>
@@ -499,56 +1119,90 @@ export default function AgentCommandCenter() {
                 )}
               </div>
 
-              {/* AI Canned Replies */}
+              {/* Suggested Action Checklist */}
+              {selectedTicket.suggested_resolution && (
+                <div className="p-4 bg-indigo-950/30 border border-indigo-800/40 rounded-xl space-y-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                    Suggested Action Checklist
+                  </span>
+                  <p className="text-xs text-slate-200 whitespace-pre-line leading-relaxed">
+                    {selectedTicket.suggested_resolution}
+                  </p>
+                </div>
+              )}
+
+              {/* Response Templates */}
               <div className="space-y-2.5">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
-                  AI Smart Response Copilot
-                </span>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                    Response Templates
+                  </span>
+                  <span className="text-[10px] text-slate-400">Static templates</span>
+                </div>
+
+                {replyError && (
+                  <p className="text-xs text-red-400">{replyError}</p>
+                )}
 
                 <div className="space-y-2">
                   {cannedReplies.map((reply, idx) => (
                     <div
                       key={idx}
-                      className="p-3 bg-slate-950 border border-slate-800/80 rounded-xl space-y-2 hover:border-slate-700 transition-all"
+                      className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-2"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[10px] font-bold text-indigo-300 uppercase tracking-wider">
                           {reply.tone}
                         </span>
-                        <button
-                          onClick={() => copyReply(reply.content, idx)}
-                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] flex items-center gap-1 transition-all"
-                        >
-                          {copiedIdx === idx ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-400">Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => useTemplateInReply(reply.content)}
+                            className="px-2 py-0.5 rounded bg-indigo-900/70 hover:bg-indigo-800 text-indigo-200 text-[10px] font-semibold flex items-center gap-1"
+                          >
+                            <ArrowUpRight className="w-3 h-3" />
+                            <span>Use in Reply</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyReply(reply.content, idx)}
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] flex items-center gap-1"
+                          >
+                            {copiedIdx === idx ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        {reply.content}
-                      </p>
+                      <p className="text-xs text-slate-300 leading-relaxed">{reply.content}</p>
                     </div>
                   ))}
                 </div>
               </div>
-
             </div>
           ) : (
-            <div className="flex-1 flex items-center justify-center text-slate-500 text-xs">
-              Copilot inactive
+            <div className="flex-1 flex items-center justify-center text-slate-400 text-xs">
+              Select a ticket to view triage controls, runbooks and replies.
             </div>
           )}
         </div>
-
       </div>
     </div>
+  );
+}
+
+export default function AgentCommandCenter() {
+  return (
+    <ProtectedRoute allowedRoles={["agent", "admin"]}>
+      <AgentCommandCenterContent />
+    </ProtectedRoute>
   );
 }

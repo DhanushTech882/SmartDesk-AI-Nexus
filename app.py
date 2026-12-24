@@ -1,3 +1,4 @@
+import html
 import streamlit as st
 import pandas as pd
 import time
@@ -6,6 +7,10 @@ import database
 import transcription
 import ticket_extractor
 import config
+
+
+def _esc(val) -> str:
+    return html.escape("" if val is None else str(val), quote=True)
 
 # Set page configuration with a modern title and icon
 st.set_page_config(
@@ -809,24 +814,27 @@ if st.session_state.current_page == "Home":
                 "Accounts": "💵"
             }.get(t.get("category", ""), "🎫")
             
-            emp_display_name = t.get("employee_name") or "Voice Intake User"
-            emp_id_display = t.get("employee_id") or "No ID"
+            emp_display_name = _esc(t.get("employee_name") or "Voice Intake User")
+            emp_id_display = _esc(t.get("employee_id") or "No ID")
+            safe_tn = _esc(t.get("ticket_number"))
+            safe_title = _esc(t.get("title"))
+            safe_dept = _esc(t.get("assigned_department"))
             st.markdown(f"""
-                <div class="ticket-row prio-{prio.lower()} anim-delay-{idx+1}">
+                <div class="ticket-row prio-{_esc(prio.lower())} anim-delay-{idx+1}">
                     <div class="ticket-left">
-                        <span class="ticket-id">{t.get("ticket_number")}</span>
+                        <span class="ticket-id">{safe_tn}</span>
                         <div style="font-size: 1.15rem; margin-right: 5px;">{category_icon}</div>
                         <div>
-                            <span class="ticket-main-title">{t.get("title")}</span>
+                            <span class="ticket-main-title">{safe_title}</span>
                             <div style="font-size: 0.78rem; color: #64748b; margin-top: 3px;">
-                                👤 <strong style="color: #cbd5e1;">{emp_display_name}</strong> ({emp_id_display}) • 🏢 <span style="color: #94a3b8;">{t.get("assigned_department")}</span>
+                                👤 <strong style="color: #cbd5e1;">{emp_display_name}</strong> ({emp_id_display}) • 🏢 <span style="color: #94a3b8;">{safe_dept}</span>
                             </div>
                         </div>
                     </div>
                     <div class="ticket-right">
                         {prio_html}
                         {stat_html}
-                        <span style="font-size: 0.8rem; color: #64748b; width: 80px; text-align: right; font-weight: 500;">{formatted_date}</span>
+                        <span style="font-size: 0.8rem; color: #64748b; width: 80px; text-align: right; font-weight: 500;">{_esc(formatted_date)}</span>
                     </div>
                 </div>
             """, unsafe_allow_html=True)
@@ -900,7 +908,7 @@ elif st.session_state.current_page == "Ticket Generator":
 
     # Hidden file uploader (rendered via custom HTML zone below)
     uploaded_file = st.file_uploader(
-        "Upload audio", type=["wav", "mp3"],
+        "Upload audio", type=["wav", "mp3", "m4a", "webm", "ogg", "flac", "aac"],
         label_visibility="collapsed",
         key="tg_uploader"
     )
@@ -935,7 +943,7 @@ elif st.session_state.current_page == "Ticket Generator":
                     <div style="width:40px; height:40px; border-radius:10px; background:rgba(16,185,129,0.15); display:flex; align-items:center; justify-content:center; font-size:1.2rem; border:1px solid rgba(16,185,129,0.3);">🎵</div>
                     <div>
                         <div style="font-size:0.75rem; color:#10b981; text-transform:uppercase; letter-spacing:0.08em; font-weight:700;">File Loaded — Ready to Process</div>
-                        <div style="font-size:1rem; font-weight:700; color:#f1f5f9; margin-top:2px;">{file_name}</div>
+                        <div style="font-size:1rem; font-weight:700; color:#f1f5f9; margin-top:2px;">{_esc(file_name)}</div>
                     </div>
                     <div style="margin-left:auto; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); border-radius:20px; padding:4px 12px; font-size:0.72rem; color:#10b981; font-weight:700;">● READY</div>
                 </div>
@@ -1035,7 +1043,8 @@ elif st.session_state.current_page == "Ticket Generator":
                     time.sleep(0.8)
                     with col_right:
                         pipe_ph.markdown(f'<div class="glass-card"><div style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.1em;color:#3b82f6;font-weight:700;margin-bottom:14px;">⚙️ PIPELINE RUNNING</div>{render_pipeline_stepper(2)}</div>', unsafe_allow_html=True)
-                    transcript = transcription.transcribe_audio(file_bytes, file_name)
+                    stt = transcription.transcribe_audio_detailed(file_bytes, file_name)
+                    transcript = stt["text"]
                     with col_right:
                         pipe_ph.markdown(f'<div class="glass-card"><div style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.1em;color:#3b82f6;font-weight:700;margin-bottom:14px;">⚙️ PIPELINE RUNNING</div>{render_pipeline_stepper(3)}</div>', unsafe_allow_html=True)
                     extracted = ticket_extractor.extract_ticket_info(transcript)
@@ -1054,6 +1063,15 @@ elif st.session_state.current_page == "Ticket Generator":
                         "sentiment": extracted.get("sentiment", "Neutral"),
                         "ticket_summary": extracted.get("ticket_summary", ""),
                         "suggested_resolution": extracted.get("suggested_resolution", ""),
+                        "can_auto_resolve": extracted.get("can_auto_resolve", False),
+                        "runbook_action": extracted.get("runbook_action", "none"),
+                        "extraction_source": extracted.get("extraction_source", "python_streamlit"),
+                        "extraction_model": extracted.get("extraction_model"),
+                        "is_heuristic": extracted.get("is_heuristic", False),
+                        "file_name": file_name,
+                        "language": stt.get("language"),
+                        "duration": stt.get("duration"),
+                        "words": stt.get("words") or [],
                         "transcript": transcript
                     }
                     ticket_num = database.create_ticket(db_data)
@@ -1183,23 +1201,23 @@ elif st.session_state.current_page == "Ticket Generator":
                         time.sleep(1)
                         st.rerun()
 
-                # Transcript expander
-                with st.expander("📝 View Raw Transcript"):
-                    st.markdown(f'<div style="font-size:0.85rem; color:#94a3b8; line-height:1.7; background:rgba(0,0,0,0.2); padding:14px; border-radius:8px;">{ticket.get("transcript","")}</div>', unsafe_allow_html=True)
+                # Transcript expander (HTML-escaped to prevent XSS)
+                with st.expander("📝 View Redacted Transcript"):
+                    st.markdown(f'<div style="font-size:0.85rem; color:#94a3b8; line-height:1.7; background:rgba(0,0,0,0.2); padding:14px; border-radius:8px;">{_esc(ticket.get("transcript",""))}</div>', unsafe_allow_html=True)
 
-                # SOC2 Compliance Audit Trail
-                with st.expander("🛡️ View SOC2 Immutable Audit Trail"):
+                # Compliance Audit Trail
+                with st.expander("🛡️ View Immutable Audit Trail"):
                     audit_logs = database.get_audit_logs(ticket["ticket_number"])
                     if audit_logs:
                         for al in audit_logs:
                             st.markdown(f"""
                             <div style="font-size:0.75rem; padding:6px 10px; background:rgba(0,0,0,0.3); border-left:2px solid #3b82f6; margin-bottom:6px; border-radius:4px;">
                                 <div style="display:flex; justify-content:space-between; color:#94a3b8;">
-                                    <strong style="color:#60a5fa;">{al.get('action')}</strong>
-                                    <span>{al.get('created_at')}</span>
+                                    <strong style="color:#60a5fa;">{_esc(al.get('action'))}</strong>
+                                    <span>{_esc(al.get('created_at'))}</span>
                                 </div>
-                                <div style="color:#cbd5e1; margin-top:2px;">Actor: {al.get('actor')}</div>
-                                <div style="color:#64748b; font-size:0.7rem;">{al.get('details')}</div>
+                                <div style="color:#cbd5e1; margin-top:2px;">Actor: {_esc(al.get('actor'))}</div>
+                                <div style="color:#64748b; font-size:0.7rem;">{_esc(al.get('details'))}</div>
                             </div>
                             """, unsafe_allow_html=True)
                     else:
@@ -1336,17 +1354,17 @@ elif st.session_state.current_page == "Transcript History" or st.session_state.c
                 st.markdown(f"""
                 <div style="background:rgba(15,23,42,0.45); border:1px solid rgba(255,255,255,0.05); border-left:4px solid {bc}; border-radius:12px; padding:13px 16px; margin-bottom:8px; opacity:0; transform:translateY(10px); animation:fadeInUp 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) {delay}s forwards;">
                     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                        <span style="font-family:monospace; font-size:0.76rem; font-weight:700; color:#64748b; background:rgba(0,0,0,0.25); padding:3px 8px; border-radius:6px;">{tn}</span>
+                        <span style="font-family:monospace; font-size:0.76rem; font-weight:700; color:#64748b; background:rgba(0,0,0,0.25); padding:3px 8px; border-radius:6px;">{_esc(tn)}</span>
                         <span style="font-size:1rem;">{cat_icon}</span>
-                        <span style="font-size:0.92rem; font-weight:700; color:#f1f5f9; flex:1; min-width:100px;">{t.get("title","")}</span>
-                        <span style="font-size:0.7rem; font-weight:700; padding:2px 9px; border-radius:20px; {pb}">{prio}</span>
-                        <span style="font-size:0.7rem; font-weight:700; padding:2px 9px; border-radius:20px; {sb}">{stat}</span>
+                        <span style="font-size:0.92rem; font-weight:700; color:#f1f5f9; flex:1; min-width:100px;">{_esc(t.get("title",""))}</span>
+                        <span style="font-size:0.7rem; font-weight:700; padding:2px 9px; border-radius:20px; {pb}">{_esc(prio)}</span>
+                        <span style="font-size:0.7rem; font-weight:700; padding:2px 9px; border-radius:20px; {sb}">{_esc(stat)}</span>
                     </div>
                     <div style="display:flex; gap:16px; margin-top:8px; flex-wrap:wrap;">
-                        <span style="font-size:0.75rem; color:#64748b;">👤 <strong style="color:#94a3b8;">{emp}</strong></span>
-                        <span style="font-size:0.75rem; color:#64748b;">🏢 <span style="color:#94a3b8;">{dept}</span></span>
-                        <span style="font-size:0.75rem; color:#64748b;">🔧 <span style="color:#94a3b8;">{wrkr}</span></span>
-                        <span style="font-size:0.72rem; color:#475569; margin-left:auto;">{date_fmt}</span>
+                        <span style="font-size:0.75rem; color:#64748b;">👤 <strong style="color:#94a3b8;">{_esc(emp)}</strong></span>
+                        <span style="font-size:0.75rem; color:#64748b;">🏢 <span style="color:#94a3b8;">{_esc(dept)}</span></span>
+                        <span style="font-size:0.75rem; color:#64748b;">🔧 <span style="color:#94a3b8;">{_esc(wrkr)}</span></span>
+                        <span style="font-size:0.72rem; color:#475569; margin-left:auto;">{_esc(date_fmt)}</span>
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
@@ -1371,8 +1389,8 @@ elif st.session_state.current_page == "Transcript History" or st.session_state.c
                         st.markdown("**🔧 Suggested Resolution:**")
                         st.write(t.get("suggested_resolution"))
                     if t.get("transcript"):
-                        with st.expander("📝 Raw Transcript"):
-                            st.markdown(f'<div style="font-size:0.84rem; color:#94a3b8; line-height:1.7; background:rgba(0,0,0,0.2); padding:14px; border-radius:8px;">{t.get("transcript","")}</div>', unsafe_allow_html=True)
+                        with st.expander("📝 Redacted Transcript"):
+                            st.markdown(f'<div style="font-size:0.84rem; color:#94a3b8; line-height:1.7; background:rgba(0,0,0,0.2); padding:14px; border-radius:8px;">{_esc(t.get("transcript",""))}</div>', unsafe_allow_html=True)
 
     # ── RIGHT: Manager Panel + Admin ────────────────────────────────────────────
     with col_mgr:
@@ -1395,26 +1413,21 @@ elif st.session_state.current_page == "Transcript History" or st.session_state.c
                 </div>
                 """, unsafe_allow_html=True)
 
-                new_worker   = st.text_input("👷 Assign Engineer", value=t_details.get("assigned_worker") or "", placeholder="Engineer name")
-                new_status   = st.selectbox("📶 Update Status", ["Pending","Work In Progress","Resolved"],
-                    index=["Pending","Work In Progress","Resolved"].index(t_details.get("status") or "Pending"))
-                new_res_time = st.text_input("⏱️ Resolution ETA", value=t_details.get("resolution_time") or "", placeholder="e.g. 2 hours")
-                new_notes    = st.text_area("📝 Notes", value=t_details.get("resolution_notes") or "", height=90, placeholder="Resolution notes...")
+                cur_status = t_details.get("status") or "Open"
+                status_idx = config.STATUSES.index(cur_status) if cur_status in config.STATUSES else 0
+                new_status   = st.selectbox("📶 Update Status", config.STATUSES, index=status_idx)
+                new_notes    = st.text_area("📝 Resolution Notes", value=t_details.get("resolution_notes") or "", height=90, placeholder="Resolution notes...")
 
                 if st.button("💾 Apply Update", use_container_width=True, type="primary"):
-                    database.assign_worker(sel_num, new_worker)
+                    database.update_ticket(sel_num, {"resolution_notes": new_notes})
                     database.update_ticket_status(sel_num, new_status)
-                    database.update_resolution_time(sel_num, new_res_time)
-                    database.add_resolution_notes(sel_num, new_notes)
-                    if new_status == "Resolved":
-                        database.mark_resolved(sel_num, new_notes)
                     st.success(f"✅ {sel_num} updated!")
                     time.sleep(0.7)
                     st.rerun()
 
-                if st.button("🗑️ Delete Ticket", use_container_width=True):
-                    database.delete_ticket(sel_num)
-                    st.warning(f"Ticket {sel_num} deleted.")
+                if st.button("🗄️ Archive Ticket", use_container_width=True):
+                    database.archive_ticket(sel_num)
+                    st.warning(f"Ticket {sel_num} archived.")
                     time.sleep(0.7)
                     st.rerun()
         else:
@@ -1433,31 +1446,6 @@ elif st.session_state.current_page == "Transcript History" or st.session_state.c
 
         st.markdown('<div style="height:14px;"></div>', unsafe_allow_html=True)
 
-        # ── Admin Controls
-        st.markdown('<div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.1em; color:#ef4444; font-weight:700; margin-bottom:8px;">⚠️ Admin Controls</div>', unsafe_allow_html=True)
-        st.markdown('<div style="background:rgba(239,68,68,0.05); border:1px solid rgba(239,68,68,0.15); border-radius:10px; padding:11px 14px; margin-bottom:10px; font-size:0.78rem; color:#94a3b8;">Wipes all tickets and reseeds with 8 sample enterprise records.</div>', unsafe_allow_html=True)
-        if st.button("🚨 Reset & Re-Seed Database", use_container_width=True):
-            database.create_database()
-            with database.sqlite3.connect(database.DB_PATH) as conn:
-                conn.execute("DELETE FROM tickets")
-                database.seed_tickets(conn)
-                conn.commit()
-            st.success("Database reset and reseeded!")
-            time.sleep(1.0)
-            st.rerun()
-
-        st.markdown('<div style="height:14px;"></div>', unsafe_allow_html=True)
-
-        # ── Team Alert Routing
-        st.markdown('<div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.1em; color:#64748b; font-weight:700; margin-bottom:10px;">📧 Team Alert Routing</div>', unsafe_allow_html=True)
-        configs = database.get_email_configs()
-        if configs:
-            for team, email in configs.items():
-                st.markdown(f"""
-                <div style="background:rgba(15,23,42,0.45); border:1px solid rgba(255,255,255,0.05); border-radius:8px; padding:8px 12px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                    <span style="font-size:0.77rem; font-weight:600; color:#94a3b8;">{team}</span>
-                    <span style="font-size:0.71rem; color:#3b82f6; font-family:monospace;">{email}</span>
-                </div>
-                """, unsafe_allow_html=True)
-        else:
-            st.write("No alert emails configured.")
+        # ── Configuration Summary (non-sensitive only)
+        st.markdown('<div style="font-size:0.72rem; text-transform:uppercase; letter-spacing:0.1em; color:#64748b; font-weight:700; margin-bottom:10px;">⚙️ Runtime Config</div>', unsafe_allow_html=True)
+        st.json(config.get_config_summary())

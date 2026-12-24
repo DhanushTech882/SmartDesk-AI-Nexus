@@ -19,12 +19,25 @@ frontend/out/
 # Environment variables & secrets
 .env
 backend/.env
+frontend/.env
 .env.*
+frontend/.env.*
+!.env.example
 *.tsbuildinfo
 
-# Databases & local persistent stores
+# Databases, backups & local persistent stores
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.bak
 tickets.db
+backend/data/
 backend/data/embedded_db.json
+
+# Raw uploaded audio recordings (restricted, not anonymized)
+backend/uploads/
 
 # Logs & temporary files
 npm-debug.log*
