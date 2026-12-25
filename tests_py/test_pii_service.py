@@ -87,6 +87,60 @@ def test_redact_spoken_emails_and_extract():
     assert info["email"] == "alex.kumar@example.com"
 
 
+def test_spoken_emails_after_stopword_matches():
+    single_cases = [
+        ("Please reach me at alex.kumar at example.com", ["alex.kumar", "example.com"], 1, "alex.kumar@example.com"),
+        ("Contact me at john dot smith at example dot org", ["john", "smith", "example"], 1, "john.smith@example.org"),
+        ("Send it to support at example.com", ["support", "example.com"], 1, "support@example.com"),
+        ("Call us at maria.chen at corp.org regarding the VPN outage.", ["maria.chen", "corp.org"], 1, "maria.chen@corp.org"),
+        ("Email is at dev.ops at originx.corp and backup is onops@originx.corp.", ["dev.ops", "originx.corp", "onops@originx.corp"], 2, "dev.ops@originx.corp"),
+    ]
+    for text, forbidden, expected_count, extracted in single_cases:
+        out = redact_text(text)
+        assert out.count("[REDACTED_EMAIL]") == expected_count, f"Wrong count for: {text} -> {out}"
+        for token in forbidden:
+            assert token.lower() not in out.lower(), f"Leaked {token} in: {out}"
+        assert extract_contact_info(text)["email"] == extracted
+
+    multi = "Please reach me at alex.kumar at example.com or contact us at jane.doe at corp.org. My temporary password is blue rocket forty two."
+    multi_out = redact_text(multi)
+    assert multi_out.count("[REDACTED_EMAIL]") == 2
+    assert multi_out.count("[REDACTED_PASSWORD]") == 1
+    for leaked in ("alex.kumar", "example.com", "jane.doe", "corp.org", "blue rocket", "forty two"):
+        assert leaked not in multi_out.lower()
+
+    words = [
+        {"word": "Please", "start": 12.0, "end": 12.3},
+        {"word": "reach", "start": 12.3, "end": 12.6},
+        {"word": "me", "start": 12.6, "end": 12.8},
+        {"word": "at", "start": 12.8, "end": 13.0},
+        {"word": "alex.kumar", "start": 13.94, "end": 15.02},
+        {"word": "at", "start": 15.02, "end": 15.32},
+        {"word": "example.com.", "start": 15.32, "end": 16.46},
+        {"word": "Also,", "start": 17.0, "end": 17.3},
+        {"word": "my", "start": 17.3, "end": 17.5},
+        {"word": "temporary", "start": 17.5, "end": 18.0},
+        {"word": "password", "start": 18.0, "end": 18.5},
+        {"word": "is", "start": 18.5, "end": 18.7},
+        {"word": "blue", "start": 20.12, "end": 20.4},
+        {"word": "rocket", "start": 20.4, "end": 20.8},
+        {"word": "forty", "start": 20.8, "end": 21.0},
+        {"word": "two.", "start": 21.0, "end": 21.24},
+    ]
+    res = redact_word_timestamps(words)
+    assert len(res) == len(words)
+    for i in (4, 5, 6):
+        assert res[i]["word"] == "[REDACTED_EMAIL]"
+        assert res[i]["start"] == words[i]["start"]
+        assert res[i]["end"] == words[i]["end"]
+    for i in (12, 13, 14, 15):
+        assert res[i]["word"] == "[REDACTED_PASSWORD]"
+        assert res[i]["start"] == words[i]["start"]
+        assert res[i]["end"] == words[i]["end"]
+    assert res[2]["word"] == "me"
+    assert res[3]["word"] == "at"
+
+
 def test_no_false_positives_on_technical_text():
     safe_samples = [
         "My email password is expired and I cannot access DNS or VPN resources.",

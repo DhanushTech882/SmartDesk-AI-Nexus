@@ -28,6 +28,7 @@ import {
   STATUSES,
   formatLocalDateTime,
   formatRelativeRemaining,
+  formatSentimentLabel,
 } from "@/lib/constants";
 
 interface TicketRecord {
@@ -209,6 +210,19 @@ function AgentCommandCenterContent() {
     fetchAgents();
   }, [fetchTickets, fetchAgents]);
 
+  const fetchReplyTemplates = useCallback(async (ticketId: string) => {
+    setReplyError(null);
+    try {
+      const data = await apiFetch<{ replies: Array<{ tone: string; badge?: string; content: string }> }>(
+        `/api/tickets/${ticketId}/generate-reply`,
+        { method: "POST" }
+      );
+      if (Array.isArray(data.replies)) setCannedReplies(data.replies);
+    } catch (err: any) {
+      setReplyError(err?.message || "Failed to load reply templates.");
+    }
+  }, []);
+
   // Reset per-ticket states and load details + reply templates when selection changes
   const selectedTicketId = selectedTicket?.ticket_id || null;
   useEffect(() => {
@@ -281,7 +295,11 @@ function AgentCommandCenterContent() {
           ? `Ticket marked Resolved. SLA closed.`
           : `Saved (${data.ticket.priority} / ${data.ticket.status}). SLA updated.`
       );
-      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+      await Promise.all([
+        fetchTickets(),
+        fetchTicketDetails(selectedTicket.ticket_id),
+        fetchReplyTemplates(selectedTicket.ticket_id),
+      ]);
     } catch (err: any) {
       setTriageError(err?.message || "Failed to update ticket.");
     } finally {
@@ -314,7 +332,11 @@ function AgentCommandCenterContent() {
           data.ticket.assigned_agent_name ? ` (${data.ticket.assigned_agent_name})` : ""
         }.`
       );
-      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+      await Promise.all([
+        fetchTickets(),
+        fetchTicketDetails(selectedTicket.ticket_id),
+        fetchReplyTemplates(selectedTicket.ticket_id),
+      ]);
     } catch (err: any) {
       setAssignError(err?.message || "Failed to assign ticket.");
     } finally {
@@ -398,7 +420,11 @@ function AgentCommandCenterContent() {
         ...steps,
         result.message,
       ]);
-      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+      await Promise.all([
+        fetchTickets(),
+        fetchTicketDetails(selectedTicket.ticket_id),
+        fetchReplyTemplates(selectedTicket.ticket_id),
+      ]);
     } catch (err: any) {
       const msg = err?.message || "Runbook execution failed.";
       setRunbookError(msg);
@@ -458,7 +484,10 @@ function AgentCommandCenterContent() {
           onClick={() => {
             fetchTickets();
             fetchAgents();
-            if (selectedTicketId) fetchTicketDetails(selectedTicketId);
+            if (selectedTicketId) {
+              fetchTicketDetails(selectedTicketId);
+              fetchReplyTemplates(selectedTicketId);
+            }
           }}
           disabled={loading}
           className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
@@ -663,25 +692,27 @@ function AgentCommandCenterContent() {
                 <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl leading-relaxed text-xs text-slate-300 max-h-40 overflow-y-auto">
                   {selectedTicket.detailed_payload?.words &&
                   selectedTicket.detailed_payload.words.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {selectedTicket.detailed_payload.words.map((w, idx) => {
+                    <div className="leading-7">
+                      {selectedTicket.detailed_payload.words.map((w, idx, arr) => {
                         const isActive = activeWordIdx === idx;
                         const isRedacted = typeof w.word === "string" && w.word.includes("[REDACTED");
                         return (
-                          <span
-                            key={idx}
-                            onClick={() => handleWordClick(w.start, idx)}
-                            title={`${w.start}s - ${w.end}s`}
-                            className={`px-1 py-0.5 rounded cursor-pointer transition-all ${
-                              isActive
-                                ? "bg-indigo-600 text-white font-bold"
-                                : isRedacted
-                                ? "bg-red-950 text-red-300 font-mono border border-red-800"
-                                : "hover:bg-slate-800 text-slate-300"
-                            }`}
-                          >
-                            {w.word}
-                          </span>
+                          <React.Fragment key={idx}>
+                            <span
+                              onClick={() => handleWordClick(w.start, idx)}
+                              title={`${w.start}s - ${w.end}s`}
+                              className={`inline-block px-1 py-0.5 mb-0.5 rounded cursor-pointer transition-all ${
+                                isActive
+                                  ? "bg-indigo-600 text-white font-bold"
+                                  : isRedacted
+                                  ? "bg-red-950 text-red-300 font-mono border border-red-800"
+                                  : "hover:bg-slate-800 text-slate-300"
+                              }`}
+                            >
+                              {w.word}
+                            </span>
+                            {idx < arr.length - 1 ? " " : null}
+                          </React.Fragment>
                         );
                       })}
                     </div>
@@ -697,7 +728,7 @@ function AgentCommandCenterContent() {
                     Description
                   </span>
                   <span className="text-xs text-amber-400 font-semibold">
-                    {selectedTicket.sentiment} ({selectedTicket.customer_emotion})
+                    {formatSentimentLabel(selectedTicket.sentiment, selectedTicket.customer_emotion)}
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">

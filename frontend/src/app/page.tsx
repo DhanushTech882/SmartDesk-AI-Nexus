@@ -679,24 +679,26 @@ function VoiceIntakeStudioContent() {
           </div>
 
           {currentTranscript.wordTimestamps && currentTranscript.wordTimestamps.length > 0 && (
-            <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl flex flex-wrap gap-1.5">
-              {currentTranscript.wordTimestamps.map((w, idx) => {
+            <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl leading-7">
+              {currentTranscript.wordTimestamps.map((w, idx, arr) => {
                 const isRedacted = typeof w.word === "string" && w.word.includes("[REDACTED");
                 return (
-                  <span
-                    key={idx}
-                    onClick={() => seekAudio(w.start, idx)}
-                    title={isRedacted ? "Redacted" : `${w.start}s - ${w.end}s`}
-                    className={`px-1.5 py-0.5 rounded text-xs cursor-pointer transition-colors ${
-                      selectedWordIndex === idx
-                        ? "bg-indigo-600 text-white font-bold"
-                        : isRedacted
-                        ? "bg-red-950 text-red-300 border border-red-800 font-mono"
-                        : "hover:bg-slate-800 text-slate-300"
-                    }`}
-                  >
-                    {w.word}
-                  </span>
+                  <React.Fragment key={idx}>
+                    <span
+                      onClick={() => seekAudio(w.start, idx)}
+                      title={isRedacted ? "Redacted" : `${w.start}s - ${w.end}s`}
+                      className={`inline-block px-1.5 py-0.5 mb-1 rounded text-xs cursor-pointer transition-colors ${
+                        selectedWordIndex === idx
+                          ? "bg-indigo-600 text-white font-bold"
+                          : isRedacted
+                          ? "bg-red-950 text-red-300 border border-red-800 font-mono"
+                          : "hover:bg-slate-800 text-slate-300"
+                      }`}
+                    >
+                      {w.word}
+                    </span>
+                    {idx < arr.length - 1 ? " " : null}
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -776,12 +778,22 @@ function VoiceIntakeStudioContent() {
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Sentiment
               </span>
-              <p className="text-sm font-bold text-amber-400">
-                {generatedTicket.ticket?.sentiment || generatedTicket.analysis?.sentiment || "Neutral"}
-              </p>
-              <p className="text-[11px] text-slate-400">
-                {generatedTicket.ticket?.customer_emotion || generatedTicket.analysis?.customer_emotion || "Calm"}
-              </p>
+              {(() => {
+                const sentiment =
+                  generatedTicket.ticket?.sentiment || generatedTicket.analysis?.sentiment || "Neutral";
+                const emotion =
+                  generatedTicket.ticket?.customer_emotion || generatedTicket.analysis?.customer_emotion || "";
+                const showEmotion =
+                  Boolean(emotion.trim()) && emotion.trim().toLowerCase() !== sentiment.trim().toLowerCase();
+                return (
+                  <>
+                    <p className="text-sm font-bold text-amber-400">{sentiment}</p>
+                    {showEmotion && (
+                      <p className="text-[11px] text-slate-400">{emotion}</p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             <div className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-1">

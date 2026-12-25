@@ -204,10 +204,8 @@ function getPgPool() {
     max: Number(process.env.PG_POOL_MAX || 20),
     idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS || 30000),
     connectionTimeoutMillis: Number(process.env.PG_CONNECTION_TIMEOUT_MS || 5000),
-    ssl: process.env.PG_SSL === 'true' ? { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== 'false' } : false
-  });
-  pgPool.on('connect', (client) => {
-    client.query("SET TIME ZONE 'UTC'").catch(() => {});
+    ssl: process.env.PG_SSL === 'true' ? { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== 'false' } : false,
+    options: '-c timezone=UTC'
   });
   pgPool.on('error', (err) => {
     console.error(JSON.stringify({

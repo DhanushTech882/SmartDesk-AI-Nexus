@@ -275,4 +275,18 @@ test('Agent Console — Workflows, Assignment Validation & RBAC', async (t) => {
     assert.ok(notifText.includes('Please reconnect your VPN and confirm.'));
     assert.ok(!notifText.includes('TOP_SECRET_AGENT_DIAGNOSTIC'));
   });
+
+  await t.test('generate-reply Executive Status Update reflects latest persisted status and accurate UTC/IST labels', async () => {
+    const replyRes = await fetch(`${baseUrl}/api/tickets/${ticket.id}/generate-reply`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${agent1Token}` }
+    });
+    assert.equal(replyRes.status, 200);
+    const data = await replyRes.json();
+    const execReply = data.replies.find((r) => r.tone === 'Executive Status Update');
+    assert.ok(execReply, 'Executive Status Update template should be present');
+    assert.ok(execReply.content.includes('currently "Resolved"'), `Expected latest status in: ${execReply.content}`);
+    assert.match(execReply.content, /\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC \(\d{4}-\d{2}-\d{2} \d{2}:\d{2} IST\)/);
+    assert.ok(!execReply.content.includes('GMT+'), `Should not expose raw JS Date.toString(): ${execReply.content}`);
+  });
 });

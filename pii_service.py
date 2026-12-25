@@ -178,14 +178,22 @@ def find_spoken_email_spans(text: str) -> List[Tuple[int, int, str]]:
     spans: List[Tuple[int, int, str]] = []
     if not text:
         return spans
-    for m in SPOKEN_EMAIL_RE.finditer(text):
+    pos = 0
+    while pos < len(text):
+        m = SPOKEN_EMAIL_RE.search(text, pos)
+        if m is None:
+            break
         local_raw, domain_raw = m.group(1), m.group(2)
+        retry_pos = max(m.start() + len(local_raw), m.start() + 1)
         if not _is_likely_spoken_email(local_raw):
+            pos = retry_pos
             continue
         normalized = _normalize_spoken_email_parts(local_raw, domain_raw)
         if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}", normalized):
+            pos = retry_pos
             continue
         spans.append((m.start(), m.end(), normalized))
+        pos = max(m.end(), m.start() + 1)
     return spans
 
 

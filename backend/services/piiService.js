@@ -197,9 +197,16 @@ function findSpokenEmailSpans(text) {
   while ((m = re.exec(text)) !== null) {
     const localRaw = m[1];
     const domainRaw = m[2];
-    if (!isLikelySpokenEmail(localRaw)) continue;
+    const retryPos = Math.max(m.index + localRaw.length, m.index + 1);
+    if (!isLikelySpokenEmail(localRaw)) {
+      re.lastIndex = retryPos;
+      continue;
+    }
     const normalized = normalizeSpokenEmailParts(localRaw, domainRaw);
-    if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$/.test(normalized)) continue;
+    if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$/.test(normalized)) {
+      re.lastIndex = retryPos;
+      continue;
+    }
     spans.push({
       start: m.index,
       end: m.index + m[0].length,

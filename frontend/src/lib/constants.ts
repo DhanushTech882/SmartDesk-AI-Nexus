@@ -98,3 +98,19 @@ export function formatRelativeRemaining(dueIso: string | null | undefined): stri
   const mins = diffMin % 60;
   return `${hrs}h ${mins}m remaining`;
 }
+
+/**
+ * Formats sentiment and customer emotion without duplicating identical labels
+ * (e.g. avoids "Frustrated (Frustrated)").
+ */
+export function formatSentimentLabel(
+  sentiment: string | null | undefined,
+  emotion: string | null | undefined
+): string {
+  const s = (sentiment || "").trim();
+  const e = (emotion || "").trim();
+  if (!s && !e) return "Neutral";
+  if (!s) return e;
+  if (!e || s.toLowerCase() === e.toLowerCase()) return s;
+  return `${s} (${e})`;
+}

@@ -156,6 +156,93 @@ test('PII Service — Complete Category Coverage', async (t) => {
     assert.equal(info.email, 'alex.kumar@example.com');
   });
 
+  await t.test('does not skip valid spoken emails after stopword matches (regex lastIndex regression)', () => {
+    const singleCases = [
+      {
+        input: 'Please reach me at alex.kumar at example.com',
+        forbidden: ['alex.kumar', 'example.com'],
+        expectedCount: 1,
+        extracted: 'alex.kumar@example.com'
+      },
+      {
+        input: 'Contact me at john dot smith at example dot org',
+        forbidden: ['john', 'smith', 'example'],
+        expectedCount: 1,
+        extracted: 'john.smith@example.org'
+      },
+      {
+        input: 'Send it to support at example.com',
+        forbidden: ['support', 'example.com'],
+        expectedCount: 1,
+        extracted: 'support@example.com'
+      },
+      {
+        input: 'Call us at maria.chen at corp.org regarding the VPN outage.',
+        forbidden: ['maria.chen', 'corp.org'],
+        expectedCount: 1,
+        extracted: 'maria.chen@corp.org'
+      },
+      {
+        input: 'Email is at dev.ops at originx.corp and backup is onops@originx.corp.',
+        forbidden: ['dev.ops', 'originx.corp', 'onops@originx.corp'],
+        expectedCount: 2,
+        extracted: 'dev.ops@originx.corp'
+      }
+    ];
+
+    for (const c of singleCases) {
+      const out = redactText(c.input);
+      assert.equal((out.match(/\[REDACTED_EMAIL\]/g) || []).length, c.expectedCount, `Wrong count for: ${c.input} -> ${out}`);
+      for (const f of c.forbidden) {
+        assert.ok(!out.toLowerCase().includes(f.toLowerCase()), `Leaked "${f}" in: ${out}`);
+      }
+      assert.equal(extractContactInfo(c.input).email, c.extracted, `Bad extraction for: ${c.input}`);
+    }
+
+    // Multiple spoken emails preceded by stopwords in one sentence + multi-word password
+    const multi = 'Please reach me at alex.kumar at example.com or contact us at jane.doe at corp.org. My temporary password is blue rocket forty two.';
+    const multiOut = redactText(multi);
+    assert.equal((multiOut.match(/\[REDACTED_EMAIL\]/g) || []).length, 2, `Expected 2 redacted emails in: ${multiOut}`);
+    assert.equal((multiOut.match(/\[REDACTED_PASSWORD\]/g) || []).length, 1, `Expected 1 redacted password in: ${multiOut}`);
+    for (const leaked of ['alex.kumar', 'example.com', 'jane.doe', 'corp.org', 'blue rocket', 'forty two']) {
+      assert.ok(!multiOut.toLowerCase().includes(leaked), `Leaked "${leaked}" in: ${multiOut}`);
+    }
+
+    // Word-level timestamps matching the exact Whisper Phase 2B Task 3 token shape
+    const words = [
+      { word: 'Please', start: 12.0, end: 12.3 },
+      { word: 'reach', start: 12.3, end: 12.6 },
+      { word: 'me', start: 12.6, end: 12.8 },
+      { word: 'at', start: 12.8, end: 13.0 },
+      { word: 'alex.kumar', start: 13.94, end: 15.02 },
+      { word: 'at', start: 15.02, end: 15.32 },
+      { word: 'example.com.', start: 15.32, end: 16.46 },
+      { word: 'Also,', start: 17.0, end: 17.3 },
+      { word: 'my', start: 17.3, end: 17.5 },
+      { word: 'temporary', start: 17.5, end: 18.0 },
+      { word: 'password', start: 18.0, end: 18.5 },
+      { word: 'is', start: 18.5, end: 18.7 },
+      { word: 'blue', start: 20.12, end: 20.4 },
+      { word: 'rocket', start: 20.4, end: 20.8 },
+      { word: 'forty', start: 20.8, end: 21.0 },
+      { word: 'two.', start: 21.0, end: 21.24 }
+    ];
+    const redactedWords = redactWordTimestamps(words);
+    assert.equal(redactedWords.length, words.length);
+    for (const idx of [4, 5, 6]) {
+      assert.equal(redactedWords[idx].word, '[REDACTED_EMAIL]');
+      assert.equal(redactedWords[idx].start, words[idx].start);
+      assert.equal(redactedWords[idx].end, words[idx].end);
+    }
+    for (const idx of [12, 13, 14, 15]) {
+      assert.equal(redactedWords[idx].word, '[REDACTED_PASSWORD]');
+      assert.equal(redactedWords[idx].start, words[idx].start);
+      assert.equal(redactedWords[idx].end, words[idx].end);
+    }
+    assert.equal(redactedWords[2].word, 'me');
+    assert.equal(redactedWords[3].word, 'at');
+  });
+
   await t.test('avoids false positives on ordinary technical descriptions without credentials', () => {
     const safeInputs = [
       'My email password is expired and I cannot access DNS or VPN resources.',

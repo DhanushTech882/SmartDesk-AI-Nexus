@@ -532,6 +532,26 @@ router.post(
 
 const ticketIdParamSchema = z.object({ id: z.string().uuid('Invalid ticket ID.') });
 
+function formatSlaDueTimestamp(value) {
+  if (!value) return 'N/A';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return 'N/A';
+  const utcStr = `${d.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+  const istParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(d);
+  const part = (type) => istParts.find((p) => p.type === type)?.value || '';
+  const hour = part('hour') === '24' ? '00' : part('hour');
+  const istStr = `${part('year')}-${part('month')}-${part('day')} ${hour}:${part('minute')} IST`;
+  return `${utcStr} (${istStr})`;
+}
+
 router.post(
   '/tickets/:id/generate-reply',
   requireAuth,
@@ -541,6 +561,7 @@ router.post(
     const ticket = await getTicketById(req.params.id);
     if (!ticket || ticket.archived_at) throw new NotFoundError('Ticket not found.');
 
+    const slaLabel = formatSlaDueTimestamp(ticket.sla_due_at);
     const replies = [
       {
         tone: 'Empathetic & De-escalating',
@@ -555,7 +576,7 @@ router.post(
       {
         tone: 'Executive Status Update',
         badge: 'Template',
-        content: `Ticket #${ticket.ticket_number} ("${ticket.title}") is currently "${ticket.status}" with priority "${ticket.priority}". Target resolution SLA (UTC): ${ticket.sla_due_at || 'N/A'}.`
+        content: `Ticket #${ticket.ticket_number} ("${ticket.title}") is currently "${ticket.status}" with priority "${ticket.priority}". Target resolution SLA: ${slaLabel}.`
       }
     ];
 
