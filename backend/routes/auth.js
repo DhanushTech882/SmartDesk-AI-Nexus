@@ -4,6 +4,9 @@
  *   POST  /api/auth/register     (Step 1: validate 7 fields, send 6-digit OTP; no session created)
  *   POST  /api/auth/verify-otp   (Step 2: verify OTP, activate employee account; no session created)
  *   POST  /api/auth/resend-otp   (Resend fresh OTP with 60s cooldown & max limit)
+ *   POST  /api/auth/forgot-password
+ *   POST  /api/auth/verify-reset-otp
+ *   POST  /api/auth/reset-password
  *   POST  /api/auth/login
  *   POST  /api/auth/logout
  *   GET   /api/auth/me
@@ -19,6 +22,9 @@ const {
   requestRegistrationOtp,
   verifyRegistrationOtp,
   resendRegistrationOtp,
+  requestPasswordResetOtp,
+  verifyPasswordResetOtp,
+  resetPasswordWithToken,
   loginUser,
   revokeSessionToken,
   updateUserProfile
@@ -53,6 +59,36 @@ const otpLimiter = rateLimit({
   }
 });
 
+// Per-email sliding-window rate limiter (pairs with IP-based express-rate-limit)
+const emailLimitBuckets = new Map();
+function createEmailRateLimiter(prefix, maxRequests, windowMs = 15 * 60 * 1000) {
+  return (req, res, next) => {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!rawEmail) return next();
+    const key = `${prefix}:${rawEmail}`;
+    const now = Date.now();
+    const recent = (emailLimitBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      return res.status(429).json({
+        success: false,
+        error: { code: 'RATE_LIMITED', message: 'Too many password reset requests for this email. Please try again later.' }
+      });
+    }
+    recent.push(now);
+    emailLimitBuckets.set(key, recent);
+    if (emailLimitBuckets.size > 5000) {
+      for (const [k, v] of emailLimitBuckets.entries()) {
+        if (v.every((ts) => now - ts >= windowMs)) emailLimitBuckets.delete(k);
+      }
+    }
+    return next();
+  };
+}
+
+const forgotEmailLimiter = createEmailRateLimiter('forgot', Number(process.env.RESET_EMAIL_RATE_LIMIT_MAX || 10));
+const verifyResetEmailLimiter = createEmailRateLimiter('verify_reset', Number(process.env.RESET_VERIFY_EMAIL_RATE_LIMIT_MAX || 15));
+const resetPasswordEmailLimiter = createEmailRateLimiter('reset_pw', Number(process.env.RESET_PW_EMAIL_RATE_LIMIT_MAX || 10));
+
 // Strict Zod schema (strips any supplied role, isActive, emailVerified, etc.)
 const registerSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
@@ -71,6 +107,22 @@ const verifyOtpSchema = z.object({
 
 const resendOtpSchema = z.object({
   email: z.string().trim().email('Please provide a valid email address.').max(254)
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address.').max(254)
+});
+
+const verifyResetOtpSchema = z.object({
+  email: z.string().trim().email('Please provide a valid email address.').max(254),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Verification code must be exactly 6 digits.')
+});
+
+const resetPasswordSchema = z.object({
+  email: z.string().trim().email('Please provide a valid email address.').max(254),
+  resetToken: z.string().trim().regex(/^[a-f0-9]{64}$/i, 'Invalid or expired reset session.'),
+  newPassword: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+  confirmPassword: z.string().min(1, 'Please confirm your new password.').max(128)
 });
 
 const loginSchema = z.object({
@@ -158,6 +210,58 @@ router.post(
   validate(resendOtpSchema),
   asyncHandler(async (req, res) => {
     const result = await resendRegistrationOtp({ email: req.body.email });
+    return res.status(200).json({
+      success: true,
+      ...result
+    });
+  })
+);
+
+router.post(
+  '/forgot-password',
+  otpLimiter,
+  validate(forgotPasswordSchema),
+  forgotEmailLimiter,
+  asyncHandler(async (req, res) => {
+    const result = await requestPasswordResetOtp({ email: req.body.email });
+    return res.status(200).json({
+      success: true,
+      ...result
+    });
+  })
+);
+
+router.post(
+  '/verify-reset-otp',
+  otpLimiter,
+  validate(verifyResetOtpSchema),
+  verifyResetEmailLimiter,
+  asyncHandler(async (req, res) => {
+    const result = await verifyPasswordResetOtp({
+      email: req.body.email,
+      otp: req.body.otp
+    });
+    return res.status(200).json({
+      success: true,
+      ...result
+    });
+  })
+);
+
+router.post(
+  '/reset-password',
+  otpLimiter,
+  validate(resetPasswordSchema),
+  resetPasswordEmailLimiter,
+  asyncHandler(async (req, res) => {
+    const result = await resetPasswordWithToken({
+      email: req.body.email,
+      resetToken: req.body.resetToken,
+      newPassword: req.body.newPassword,
+      confirmPassword: req.body.confirmPassword,
+      requestId: req.requestId
+    });
+    res.clearCookie(SESSION_COOKIE_NAME, { ...buildCookieOptions(), maxAge: 0 });
     return res.status(200).json({
       success: true,
       ...result

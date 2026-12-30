@@ -50,6 +50,25 @@ export interface ResendOtpResponse {
   resendCooldownSeconds: number;
 }
 
+export interface ForgotPasswordResponse {
+  sent: boolean;
+  message: string;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}
+
+export interface VerifyResetOtpResponse {
+  verified: boolean;
+  resetToken: string;
+  expiresInSeconds: number;
+}
+
+export interface ResetPasswordResponse {
+  reset: boolean;
+  message: string;
+  sessionsRevoked: number;
+}
+
 interface UpdateProfileInput {
   fullName: string;
   department: string;
@@ -65,6 +84,9 @@ interface AuthContextType {
   register: (data: RegisterInput) => Promise<RegisterOtpResponse>;
   verifyOtp: (email: string, otp: string) => Promise<VerifyOtpResponse>;
   resendOtp: (email: string) => Promise<ResendOtpResponse>;
+  forgotPassword: (email: string) => Promise<ForgotPasswordResponse>;
+  verifyResetOtp: (email: string, otp: string) => Promise<VerifyResetOtpResponse>;
+  resetPassword: (email: string, resetToken: string, newPassword: string, confirmPassword: string) => Promise<ResetPasswordResponse>;
   updateProfile: (data: UpdateProfileInput) => Promise<UserProfile>;
   logout: () => Promise<void>;
 }
@@ -84,6 +106,15 @@ const AuthContext = createContext<AuthContextType>({
     throw new Error("AuthProvider not initialized");
   },
   resendOtp: async () => {
+    throw new Error("AuthProvider not initialized");
+  },
+  forgotPassword: async () => {
+    throw new Error("AuthProvider not initialized");
+  },
+  verifyResetOtp: async () => {
+    throw new Error("AuthProvider not initialized");
+  },
+  resetPassword: async () => {
     throw new Error("AuthProvider not initialized");
   },
   updateProfile: async () => {
@@ -175,6 +206,49 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     };
   }, []);
 
+  const forgotPassword = useCallback(async (email: string) => {
+    const data = await apiFetch<{ success: boolean } & ForgotPasswordResponse>("/api/auth/forgot-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    return {
+      sent: Boolean(data.sent),
+      message: data.message,
+      expiresInSeconds: data.expiresInSeconds || 300,
+      resendCooldownSeconds: data.resendCooldownSeconds || 60,
+    };
+  }, []);
+
+  const verifyResetOtp = useCallback(async (email: string, otp: string) => {
+    const data = await apiFetch<{ success: boolean } & VerifyResetOtpResponse>("/api/auth/verify-reset-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, otp }),
+    });
+    return {
+      verified: Boolean(data.verified),
+      resetToken: data.resetToken,
+      expiresInSeconds: data.expiresInSeconds || 300,
+    };
+  }, []);
+
+  const resetPassword = useCallback(
+    async (email: string, resetToken: string, newPassword: string, confirmPassword: string) => {
+      const data = await apiFetch<{ success: boolean } & ResetPasswordResponse>("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, resetToken, newPassword, confirmPassword }),
+      });
+      return {
+        reset: Boolean(data.reset),
+        message: data.message,
+        sessionsRevoked: Number(data.sessionsRevoked || 0),
+      };
+    },
+    []
+  );
+
   const updateProfile = useCallback(async (input: UpdateProfileInput) => {
     const data = await apiFetch<{ success: boolean; user: UserProfile }>("/api/auth/profile", {
       method: "PATCH",
@@ -204,6 +278,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         register,
         verifyOtp,
         resendOtp,
+        forgotPassword,
+        verifyResetOtp,
+        resetPassword,
         updateProfile,
         logout,
       }}

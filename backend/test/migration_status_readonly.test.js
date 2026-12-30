@@ -55,14 +55,15 @@ test('Read-only migration status inspection (PostgreSQL & SQLite)', async (t) =>
         '002_seed_roles.sql',
         '003_incident_groups_and_sla_events.sql',
         '004_registration_email_verification.sql',
-        '005_enterprise_ticket_workflow.sql'
+        '005_enterprise_ticket_workflow.sql',
+        '006_password_reset_otps.sql'
       ]
     );
     assert.equal(report.migrations.every((m) => m.status === 'PENDING'), true);
     assert.deepEqual(report.summary, {
-      totalLocal: 5,
+      totalLocal: 6,
       applied: 0,
-      pending: 5,
+      pending: 6,
       checksumMismatches: 0,
       unexpected: 0
     });
@@ -101,8 +102,8 @@ test('Read-only migration status inspection (PostgreSQL & SQLite)', async (t) =>
     assert.equal(report.schemaMigrationsExists, true);
     assert.equal(report.migrations.every((m) => m.status === 'APPLIED'), true);
     assert.deepEqual(report.summary, {
-      totalLocal: 5,
-      applied: 5,
+      totalLocal: 6,
+      applied: 6,
       pending: 0,
       checksumMismatches: 0,
       unexpected: 0
@@ -156,9 +157,9 @@ test('Read-only migration status inspection (PostgreSQL & SQLite)', async (t) =>
     assert.equal(report.unexpected.length, 1);
     assert.equal(report.unexpected[0].version, '999_unknown_manual.sql');
     assert.deepEqual(report.summary, {
-      totalLocal: 5,
+      totalLocal: 6,
       applied: 1,
-      pending: 3,
+      pending: 4,
       checksumMismatches: 1,
       unexpected: 1
     });

@@ -191,6 +191,107 @@ async function sendVerificationOtpEmail({ to, fullName, otp, expiresMinutes = 5 
   }
 }
 
+async function sendPasswordResetOtpEmail({ to, fullName, otp, expiresMinutes = 5 }) {
+  assertEmailDeliveryConfigured();
+
+  const companyName = (process.env.COMPANY_NAME || 'Smart Desk Ai').trim();
+  const cfg = getSmtpConfig();
+  const fromAddress = cfg.from || 'no-reply@smartdesk.local';
+
+  const safeName = escapeHtml(fullName || 'Employee');
+  const subject = `${companyName} — Password reset verification code`;
+  const textBody = [
+    `Hello ${fullName || 'Employee'},`,
+    '',
+    `We received a request to reset your ${companyName} password.`,
+    `Your password reset code is: ${otp}`,
+    '',
+    `This code expires in ${expiresMinutes} minutes and can only be used once.`,
+    'If you did not request a password reset, you can safely ignore this email — your password will remain unchanged.',
+    '',
+    'Never share this code with anyone.'
+  ].join('\n');
+
+  const htmlBody = buildEmailLayout({
+    heading: 'Reset your password',
+    preheader: `One-time verification code expires in ${Number(expiresMinutes)} minutes.`,
+    bodyHtml: `
+      <p style="margin: 0 0 14px;">Hello ${safeName},</p>
+      <p style="margin: 0 0 14px;">Use the one-time verification code below to reset your ${escapeHtml(companyName)} account password:</p>
+      <div style="text-align: center; padding: 16px; margin: 16px 0; background: #f1f5f9; border-radius: 8px; font-size: 28px; font-weight: 700; letter-spacing: 6px; font-family: monospace; color: #1e3a8a;">
+        ${escapeHtml(otp)}
+      </div>
+      <p style="margin: 0 0 8px; font-size: 12px; color: #64748b;">This code expires in <strong>${Number(expiresMinutes)} minutes</strong> and can only be used once.</p>
+      <p style="margin: 0; font-size: 12px; color: #64748b;">If you did not request this reset, you can safely ignore this email.</p>
+    `,
+    footerNote: `Security notice from ${companyName}. Never share your reset code.`
+  });
+
+  try {
+    const transport = createTransport(cfg);
+    await transport.sendMail({ from: fromAddress, to, subject, text: textBody, html: htmlBody });
+    logger.info('password_reset_otp_email_sent', { mode: injectedTransport ? 'mock' : 'smtp' });
+    return { delivered: true, mode: injectedTransport ? 'mock' : 'smtp' };
+  } catch (err) {
+    logger.error('password_reset_otp_email_failed', {
+      mode: injectedTransport ? 'mock' : 'smtp',
+      errorName: err?.name || 'Error',
+      errorCode: err?.code || null
+    });
+    throw new AppError(
+      'Unable to deliver password reset email right now. Please try again later or contact your administrator.',
+      { statusCode: 502, code: 'EMAIL_DELIVERY_FAILED', expose: true }
+    );
+  }
+}
+
+async function sendPasswordResetConfirmationEmail({ to, fullName }) {
+  if (!getSmtpConfigStatus().configured) {
+    return { delivered: false, skipped: true };
+  }
+
+  const companyName = (process.env.COMPANY_NAME || 'Smart Desk Ai').trim();
+  const cfg = getSmtpConfig();
+  const fromAddress = cfg.from || 'no-reply@smartdesk.local';
+
+  const safeName = escapeHtml(fullName || 'Employee');
+  const subject = `${companyName} — Your password was changed`;
+  const textBody = [
+    `Hello ${fullName || 'Employee'},`,
+    '',
+    `Your ${companyName} password was successfully changed.`,
+    'All previously active sessions have been signed out for your security.',
+    '',
+    'If you did not make this change, contact your IT administrator immediately.'
+  ].join('\n');
+
+  const htmlBody = buildEmailLayout({
+    heading: 'Password changed successfully',
+    preheader: 'All previous active sessions were signed out.',
+    bodyHtml: `
+      <p style="margin: 0 0 12px;">Hello ${safeName},</p>
+      <p style="margin: 0 0 12px;">Your ${escapeHtml(companyName)} account password was updated successfully.</p>
+      <p style="margin: 0 0 12px;">All previously active sessions have been signed out for your protection.</p>
+      <p style="margin: 0; font-size: 12px; color: #b42318;"><strong>Did not do this?</strong> Contact your IT administrator immediately.</p>
+    `,
+    footerNote: `Security alert from ${companyName}.`
+  });
+
+  try {
+    const transport = createTransport(cfg);
+    await transport.sendMail({ from: fromAddress, to, subject, text: textBody, html: htmlBody });
+    logger.info('password_reset_confirmation_email_sent', { mode: injectedTransport ? 'mock' : 'smtp' });
+    return { delivered: true, mode: injectedTransport ? 'mock' : 'smtp' };
+  } catch (err) {
+    logger.error('password_reset_confirmation_email_failed', {
+      mode: injectedTransport ? 'mock' : 'smtp',
+      errorName: err?.name || 'Error',
+      errorCode: err?.code || null
+    });
+    return { delivered: false, skipped: false };
+  }
+}
+
 /**
  * Idempotent workflow email sender backed by `email_delivery_logs`.
  * - Never sends duplicate emails for an idempotencyKey already marked `sent`.
@@ -719,6 +820,8 @@ module.exports = {
   getSmtpConfigStatus,
   assertEmailDeliveryConfigured,
   sendVerificationOtpEmail,
+  sendPasswordResetOtpEmail,
+  sendPasswordResetConfirmationEmail,
   sendWorkflowEmail,
   sendTicketCreatedAdminEmail,
   sendTicketAssignedAgentEmail,

@@ -10,9 +10,15 @@
  */
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { query, withTransaction } = require('../db/pool');
+const { getDbClient, query, withTransaction } = require('../db/pool');
 const { EMPLOYEE_DEPARTMENTS } = require('../constants/itsm');
-const { assertEmailDeliveryConfigured, sendVerificationOtpEmail } = require('./emailService');
+const {
+  assertEmailDeliveryConfigured,
+  sendVerificationOtpEmail,
+  sendPasswordResetOtpEmail,
+  sendPasswordResetConfirmationEmail
+} = require('./emailService');
+const { recordAuditLog } = require('../db/repositories/auditRepo');
 const {
   UnauthorizedError,
   ConflictError,
@@ -774,6 +780,414 @@ async function cleanupExpiredSessions() {
   return res.rowCount;
 }
 
+const RESET_TOKEN_EXPIRY_MINUTES = 5;
+const RESET_TOKEN_REGEX = /^[a-f0-9]{64}$/i;
+
+function neutralResetRequestResponse() {
+  return {
+    sent: true,
+    message: 'If an eligible account exists for this email address, a 6-digit password reset code has been sent.',
+    expiresInSeconds: OTP_EXPIRY_MINUTES * 60,
+    resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS
+  };
+}
+
+/**
+ * Step 1 of Forgot Password:
+ * Generates a salted HMAC-SHA256 6-digit OTP for an active, verified account.
+ * ALWAYS returns the same generic response regardless of whether the email exists,
+ * is inactive, is unverified, is on cooldown, or hit max resends (zero enumeration).
+ */
+async function requestPasswordResetOtp({ email }) {
+  const emailNorm = normalizeEmail(email);
+  if (!emailNorm || emailNorm.length > 254 || !EMAIL_REGEX.test(emailNorm)) {
+    throw new ValidationError('Please enter a valid email address.', { fields: { email: 'Invalid email address.' } });
+  }
+
+  // Fail fast with 503 before touching DB so SMTP state never leaks account existence
+  assertEmailDeliveryConfigured();
+
+  const otp = generateOtpCode();
+  const otpSalt = crypto.randomBytes(32).toString('hex');
+  const otpHash = hashOtp(otp, otpSalt);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAtIso = new Date(nowMs + OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
+  const forUpdate = getDbClient() === 'postgres' ? ' FOR UPDATE' : '';
+
+  let txResult;
+  try {
+    txResult = await withTransaction(async (client) => {
+      // Purge expired/used records opportunistically
+      await client.query(
+        'DELETE FROM password_reset_otps WHERE (used_at IS NOT NULL) OR (otp_expires_at <= $1 AND (reset_token_expires_at IS NULL OR reset_token_expires_at <= $1))',
+        [nowIso]
+      );
+
+      const userRes = await client.query(
+        `SELECT id, email, full_name, is_active, email_verified
+         FROM users
+         WHERE LOWER(email) = $1
+         LIMIT 1`,
+        [emailNorm]
+      );
+      if (userRes.rowCount === 0) {
+        return { status: 'ignore' };
+      }
+      const user = userRes.rows[0];
+      if (!Boolean(user.is_active) || !Boolean(user.email_verified)) {
+        return { status: 'ignore' };
+      }
+
+      const existingRes = await client.query(
+        `SELECT * FROM password_reset_otps WHERE email_norm = $1${forUpdate}`,
+        [emailNorm]
+      );
+
+      if (existingRes.rowCount > 0) {
+        const existing = existingRes.rows[0];
+        const lastSentMs = new Date(existing.last_sent_at).getTime();
+        const elapsedSec = Math.floor((nowMs - lastSentMs) / 1000);
+        if (elapsedSec < OTP_RESEND_COOLDOWN_SECONDS) {
+          return {
+            status: 'cooldown',
+            retryAfterSeconds: Math.max(1, OTP_RESEND_COOLDOWN_SECONDS - elapsedSec)
+          };
+        }
+        if (Number(existing.resend_count) >= Number(existing.max_resends)) {
+          return { status: 'limit_reached' };
+        }
+
+        const nextResendCount = Number(existing.resend_count) + 1;
+        // Rotate OTP, reset attempts, and clear any prior reset token
+        await client.query(
+          `UPDATE password_reset_otps
+           SET otp_hash = $1, otp_salt = $2, otp_expires_at = $3,
+               attempts = 0, resend_count = $4, last_sent_at = $5,
+               reset_token_hash = NULL, reset_token_expires_at = NULL,
+               verified_at = NULL, used_at = NULL, updated_at = $5
+           WHERE id = $6`,
+          [otpHash, otpSalt, expiresAtIso, nextResendCount, nowIso, existing.id]
+        );
+        return {
+          status: 'ready',
+          mode: 'updated',
+          resetId: existing.id,
+          email: user.email,
+          fullName: user.full_name,
+          previous: {
+            otp_hash: existing.otp_hash,
+            otp_salt: existing.otp_salt,
+            otp_expires_at: existing.otp_expires_at,
+            attempts: existing.attempts,
+            resend_count: existing.resend_count,
+            last_sent_at: existing.last_sent_at,
+            reset_token_hash: existing.reset_token_hash,
+            reset_token_expires_at: existing.reset_token_expires_at,
+            verified_at: existing.verified_at,
+            used_at: existing.used_at
+          }
+        };
+      }
+
+      const resetId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO password_reset_otps (
+           id, user_id, email_norm, otp_hash, otp_salt, otp_expires_at,
+           attempts, max_attempts, resend_count, max_resends, last_sent_at,
+           created_at, updated_at
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           0, $7, 0, $8, $9,
+           $9, $9
+         )`,
+        [resetId, user.id, emailNorm, otpHash, otpSalt, expiresAtIso, OTP_MAX_ATTEMPTS, OTP_MAX_RESENDS, nowIso]
+      );
+      return {
+        status: 'ready',
+        mode: 'inserted',
+        resetId,
+        email: user.email,
+        fullName: user.full_name
+      };
+    });
+  } catch (err) {
+    // Concurrent first insert for the same email hits UNIQUE(email_norm) — treat neutrally
+    const isUnique = err?.code === '23505' || /unique constraint failed/i.test(String(err?.message || ''));
+    if (isUnique) {
+      return neutralResetRequestResponse();
+    }
+    throw err;
+  }
+
+  // Return identical generic response for missing/inactive/cooldown/limit states (zero enumeration)
+  if (txResult.status !== 'ready') {
+    return neutralResetRequestResponse();
+  }
+
+  try {
+    await sendPasswordResetOtpEmail({
+      to: txResult.email,
+      fullName: txResult.fullName,
+      otp,
+      expiresMinutes: OTP_EXPIRY_MINUTES
+    });
+  } catch (emailErr) {
+    // Restore previous state or clean up so user isn't locked out after SMTP failure
+    if (txResult.mode === 'inserted') {
+      await query('DELETE FROM password_reset_otps WHERE id = $1', [txResult.resetId]).catch(() => {});
+    } else if (txResult.previous) {
+      const prev = txResult.previous;
+      await query(
+        `UPDATE password_reset_otps
+         SET otp_hash = $1, otp_salt = $2, otp_expires_at = $3,
+             attempts = $4, resend_count = $5, last_sent_at = $6,
+             reset_token_hash = $7, reset_token_expires_at = $8,
+             verified_at = $9, used_at = $10, updated_at = $11
+         WHERE id = $12`,
+        [
+          prev.otp_hash,
+          prev.otp_salt,
+          prev.otp_expires_at,
+          prev.attempts,
+          prev.resend_count,
+          prev.last_sent_at,
+          prev.reset_token_hash,
+          prev.reset_token_expires_at,
+          prev.verified_at,
+          prev.used_at,
+          new Date().toISOString(),
+          txResult.resetId
+        ]
+      ).catch(() => {});
+    }
+    throw emailErr;
+  }
+
+  return neutralResetRequestResponse();
+}
+
+/**
+ * Step 2 of Forgot Password:
+ * Verifies 6-digit OTP safely with constant-time HMAC comparison.
+ * Immediately invalidates the OTP and issues a single-use opaque reset token
+ * (stored SHA-256 hashed with 5-min TTL) so OTPs can never be replayed.
+ */
+async function verifyPasswordResetOtp({ email, otp }) {
+  const emailNorm = normalizeEmail(email);
+  const cleanOtp = String(otp || '').trim();
+
+  if (!emailNorm || emailNorm.length > 254 || !EMAIL_REGEX.test(emailNorm)) {
+    throw new ValidationError('Please provide a valid email address.', { fields: { email: 'Invalid email address.' } });
+  }
+  if (!OTP_REGEX.test(cleanOtp)) {
+    throw new ValidationError('Verification code must be exactly 6 digits.', { fields: { otp: 'Enter a 6-digit code.' } });
+  }
+
+  const rawResetToken = generateSessionToken();
+  const resetTokenHash = hashToken(rawResetToken);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const resetExpiresIso = new Date(nowMs + RESET_TOKEN_EXPIRY_MINUTES * 60 * 1000).toISOString();
+  const forUpdate = getDbClient() === 'postgres' ? ' FOR UPDATE' : '';
+
+  const outcome = await withTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT * FROM password_reset_otps WHERE email_norm = $1${forUpdate}`,
+      [emailNorm]
+    );
+    if (res.rowCount === 0) {
+      return { status: 'invalid' };
+    }
+
+    const row = res.rows[0];
+    if (row.used_at || row.verified_at || !row.otp_hash) {
+      return { status: 'invalid' };
+    }
+
+    if (new Date(row.otp_expires_at).getTime() <= nowMs) {
+      await client.query('DELETE FROM password_reset_otps WHERE id = $1', [row.id]);
+      return { status: 'expired' };
+    }
+
+    if (Number(row.attempts) >= Number(row.max_attempts)) {
+      return { status: 'attempts_exceeded' };
+    }
+
+    const candidateHash = hashOtp(cleanOtp, row.otp_salt);
+    const isMatch = timingSafeHexEqual(candidateHash, row.otp_hash);
+
+    if (!isMatch) {
+      const nextAttempts = Number(row.attempts) + 1;
+      await client.query(
+        'UPDATE password_reset_otps SET attempts = $1, updated_at = $2 WHERE id = $3',
+        [nextAttempts, nowIso, row.id]
+      );
+      const remaining = Math.max(0, Number(row.max_attempts) - nextAttempts);
+      return {
+        status: remaining === 0 ? 'attempts_exceeded' : 'invalid_otp',
+        remainingAttempts: remaining
+      };
+    }
+
+    // Single-use OTP: clear otp_hash immediately upon issuing hashed reset token
+    await client.query(
+      `UPDATE password_reset_otps
+       SET otp_hash = '', verified_at = $1, reset_token_hash = $2, reset_token_expires_at = $3, updated_at = $1
+       WHERE id = $4`,
+      [nowIso, resetTokenHash, resetExpiresIso, row.id]
+    );
+
+    return { status: 'verified' };
+  });
+
+  if (outcome.status === 'invalid') {
+    throw new ValidationError('Invalid or expired verification code.');
+  }
+  if (outcome.status === 'expired') {
+    throw new ValidationError('Verification code has expired. Please request a new code.');
+  }
+  if (outcome.status === 'attempts_exceeded') {
+    throw new RateLimitError('Maximum verification attempts reached. Please request a new verification code.');
+  }
+  if (outcome.status === 'invalid_otp') {
+    const left = outcome.remainingAttempts;
+    throw new ValidationError(
+      `Invalid verification code. ${left} attempt${left === 1 ? '' : 's'} remaining.`,
+      { remainingAttempts: left }
+    );
+  }
+
+  return {
+    verified: true,
+    resetToken: rawResetToken,
+    expiresInSeconds: RESET_TOKEN_EXPIRY_MINUTES * 60
+  };
+}
+
+/**
+ * Step 3 of Forgot Password:
+ * Atomically verifies single-use reset token, updates bcrypt password hash,
+ * deletes the reset row (immune to replay & concurrent races), revokes ALL
+ * active sessions for the user, and writes PASSWORD_RESET_COMPLETED to audit_logs.
+ */
+async function resetPasswordWithToken({ email, resetToken, newPassword, confirmPassword, requestId = null }) {
+  const emailNorm = normalizeEmail(email);
+  const rawToken = String(resetToken || '').trim();
+  const password = typeof newPassword === 'string' ? newPassword : '';
+  const confirm = typeof confirmPassword === 'string' ? confirmPassword : '';
+
+  const fieldErrors = {};
+  if (!emailNorm || emailNorm.length > 254 || !EMAIL_REGEX.test(emailNorm)) {
+    fieldErrors.email = 'Please provide a valid email address.';
+  }
+  if (!RESET_TOKEN_REGEX.test(rawToken)) {
+    fieldErrors.resetToken = 'Invalid or expired reset session. Please restart password recovery.';
+  }
+  const pwdError = validateStrongPassword(password);
+  if (pwdError) {
+    fieldErrors.newPassword = pwdError;
+  }
+  if (confirm !== password) {
+    fieldErrors.confirmPassword = 'Passwords do not match.';
+  }
+  if (Object.keys(fieldErrors).length > 0) {
+    throw new ValidationError(Object.values(fieldErrors)[0], { fields: fieldErrors });
+  }
+
+  const candidateTokenHash = hashToken(rawToken);
+  const newPasswordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const forUpdate = getDbClient() === 'postgres' ? ' FOR UPDATE' : '';
+
+  const txResult = await withTransaction(async (client) => {
+    const res = await client.query(
+      `SELECT * FROM password_reset_otps WHERE email_norm = $1${forUpdate}`,
+      [emailNorm]
+    );
+    if (res.rowCount === 0) {
+      return { status: 'invalid' };
+    }
+
+    const row = res.rows[0];
+    if (row.used_at || !row.verified_at || !row.reset_token_hash || !row.reset_token_expires_at) {
+      return { status: 'invalid' };
+    }
+    if (new Date(row.reset_token_expires_at).getTime() <= nowMs) {
+      await client.query('DELETE FROM password_reset_otps WHERE id = $1', [row.id]);
+      return { status: 'expired' };
+    }
+
+    if (!timingSafeHexEqual(candidateTokenHash, row.reset_token_hash)) {
+      return { status: 'invalid' };
+    }
+
+    const userRes = await client.query(
+      'SELECT id, email, full_name, is_active, email_verified FROM users WHERE id = $1',
+      [row.user_id]
+    );
+    if (userRes.rowCount === 0 || !Boolean(userRes.rows[0].is_active) || !Boolean(userRes.rows[0].email_verified)) {
+      await client.query('DELETE FROM password_reset_otps WHERE id = $1', [row.id]);
+      return { status: 'invalid' };
+    }
+    const user = userRes.rows[0];
+
+    await client.query(
+      'UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3',
+      [newPasswordHash, nowIso, user.id]
+    );
+
+    // Delete reset row atomically so replay or concurrent reset is impossible
+    await client.query('DELETE FROM password_reset_otps WHERE id = $1', [row.id]);
+
+    // Revoke ALL active sessions for this user
+    const revokeRes = await client.query(
+      'UPDATE sessions SET revoked_at = $1, updated_at = $1 WHERE user_id = $2 AND revoked_at IS NULL',
+      [nowIso, user.id]
+    );
+    const sessionsRevoked = Number(revokeRes.rowCount || 0);
+
+    await recordAuditLog(
+      {
+        action: 'PASSWORD_RESET_COMPLETED',
+        actorId: user.id,
+        actorLabel: user.full_name,
+        requestId,
+        details: `Password reset completed via email OTP (revoked ${sessionsRevoked} active session(s)).`,
+        metadata: { userId: user.id, sessionsRevoked }
+      },
+      client
+    );
+
+    return {
+      status: 'reset',
+      email: user.email,
+      fullName: user.full_name,
+      sessionsRevoked
+    };
+  });
+
+  if (txResult.status === 'expired') {
+    throw new ValidationError('Password reset session has expired. Please request a new verification code.');
+  }
+  if (txResult.status !== 'reset') {
+    throw new ValidationError('Invalid or expired password reset session. Please request a new verification code.');
+  }
+
+  // Best-effort security notification email (never fails an already-committed password reset)
+  await sendPasswordResetConfirmationEmail({
+    to: txResult.email,
+    fullName: txResult.fullName
+  });
+
+  return {
+    reset: true,
+    message: 'Password updated successfully. Please sign in with your new password.',
+    sessionsRevoked: txResult.sessionsRevoked
+  };
+}
+
 module.exports = {
   SESSION_COOKIE_NAME,
   SESSION_TTL_HOURS,
@@ -787,6 +1201,9 @@ module.exports = {
   requestRegistrationOtp,
   verifyRegistrationOtp,
   resendRegistrationOtp,
+  requestPasswordResetOtp,
+  verifyPasswordResetOtp,
+  resetPasswordWithToken,
   registerUser,
   loginUser,
   createSession,
