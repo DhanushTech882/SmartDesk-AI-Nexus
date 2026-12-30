@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, useMemo, Suspense } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ShieldCheck,
   Sparkles,
@@ -37,11 +38,20 @@ function formatCountdown(totalSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-export default function LoginPage() {
+function LoginPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { login, register, verifyOtp, resendOtp, companyName } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>("login");
+  const initialMode: AuthMode = searchParams.get("tab") === "register" ? "register" : "login";
+  const [mode, setMode] = useState<AuthMode>(initialMode);
+
+  useEffect(() => {
+    const tab = searchParams.get("tab");
+    if (tab === "register") {
+      setMode((prev) => (prev === "verify" || prev === "verified" ? prev : "register"));
+    }
+  }, [searchParams]);
 
   // Login & Register shared fields
   const [email, setEmail] = useState("");
@@ -220,8 +230,17 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="max-w-md mx-auto py-8 sm:py-12 px-2">
-      <div className="bg-white border border-brand-border rounded-2xl p-6 sm:p-8 shadow-card space-y-6">
+    <div className="min-h-screen flex flex-col justify-center items-center py-8 sm:py-12 px-4">
+      <div className="w-full max-w-md mb-4">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-muted hover:text-brand-navy transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Home</span>
+        </Link>
+      </div>
+      <div className="w-full max-w-md bg-white border border-brand-border rounded-2xl p-6 sm:p-8 shadow-card space-y-6">
         <div className="text-center space-y-2">
           <div className="w-12 h-12 rounded-xl bg-brand-navy text-white flex items-center justify-center mx-auto shadow-sm">
             {mode === "verify" || mode === "verified" ? (
@@ -606,5 +625,19 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-brand-bg text-brand-muted">
+          <RefreshCw className="w-5 h-5 animate-spin text-brand-blue" />
+        </div>
+      }
+    >
+      <LoginPageContent />
+    </Suspense>
   );
 }

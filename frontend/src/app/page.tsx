@@ -18,6 +18,8 @@ import {
   Headphones,
 } from "lucide-react";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { WelcomeLanding } from "@/components/home/WelcomeLanding";
+import { useAuth } from "@/context/AuthContext";
 import { apiFetch, createIdempotencyKey } from "@/lib/api";
 import {
   MAX_UPLOAD_MB,
@@ -833,6 +835,21 @@ function VoiceIntakeStudioContent() {
 }
 
 export default function VoiceIntakeStudio() {
+  const { user, isLoading } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-brand-muted bg-brand-bg">
+        <RefreshCw className="w-6 h-6 animate-spin text-brand-blue" />
+        <span className="text-xs font-medium">Loading Smart Desk Ai...</span>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <WelcomeLanding />;
+  }
+
   return (
     <ProtectedRoute>
       <VoiceIntakeStudioContent />
