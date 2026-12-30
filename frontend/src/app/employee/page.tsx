@@ -44,6 +44,7 @@ interface Ticket {
   category: string;
   priority: string;
   status: string;
+  workflow_stage?: string | null;
   description?: string;
   summary?: string | null;
   assigned_team?: string | null;
@@ -83,6 +84,13 @@ interface TicketDetailsResponse {
   ticket: Ticket;
   comments: TicketComment[];
   statusHistory: StatusHistoryEntry[];
+  resolutions?: Array<{
+    id: string;
+    status: string;
+    resolution_summary: string;
+    troubleshooting_steps: string;
+    reviewed_at?: string | null;
+  }>;
 }
 
 interface SuggestionsResponse {
@@ -296,6 +304,7 @@ function EmployeePortalContent() {
         ticket: data.ticket,
         comments: Array.isArray(data.comments) ? data.comments : [],
         statusHistory: Array.isArray(data.statusHistory) ? data.statusHistory : [],
+        resolutions: Array.isArray(data.resolutions) ? data.resolutions : [],
       });
     } catch (err: any) {
       setDetailError(err?.message || "Could not load ticket details.");
@@ -970,7 +979,7 @@ function EmployeePortalContent() {
                     ) : (
                       <Clock className="w-3.5 h-3.5 text-cyan-400" />
                     )}
-                    <span>{t.status}</span>
+                    <span>{t.workflow_stage || t.status}</span>
                   </span>
                 </button>
               ))}
@@ -1210,7 +1219,7 @@ function EmployeePortalContent() {
       {/* Ticket Detail Modal (Read-only properties + permitted replies + AI self-service suggestions) */}
       {selectedTicketId && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 !mt-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={closeTicketDetail}
         >
           <div
@@ -1226,7 +1235,7 @@ function EmployeePortalContent() {
                         {ticketDetail.ticket.ticket_number}
                       </span>
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${getStatusBadgeClasses(ticketDetail.ticket.status)}`}>
-                        {ticketDetail.ticket.status}
+                        {ticketDetail.ticket.workflow_stage || ticketDetail.ticket.status}
                       </span>
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${getPriorityBadgeClasses(ticketDetail.ticket.priority)}`}>
                         {ticketDetail.ticket.priority}

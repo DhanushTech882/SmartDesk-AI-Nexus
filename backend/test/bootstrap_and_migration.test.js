@@ -21,6 +21,7 @@ const {
   DEFAULT_LEGACY_NAMESPACE
 } = require('../db/migrateLegacyData');
 const { loginUser } = require('../services/authService');
+const { setMailTransport } = require('../services/emailService');
 const { createApp } = require('../server');
 
 const UUID_V4_OR_V5_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -152,22 +153,53 @@ test('Safe Admin Bootstrap & Legacy Migration Idempotency', async (t) => {
   });
 
   await t.test('public registration ignores supplied admin/agent role and stays employee-only', async () => {
-    for (const attemptedRole of ['admin', 'agent']) {
-      const res = await fetch(`${baseUrl}/api/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: `public-${attemptedRole}@smartdesk.test`,
-          password: 'Employee!Pass123',
-          fullName: `Public ${attemptedRole}`,
-          department: 'Finance',
-          role: attemptedRole
-        })
-      });
-      assert.equal(res.status, 201);
-      const body = await res.json();
-      assert.equal(body.success, true);
-      assert.equal(body.user.role, 'employee');
+    const sentOtps = new Map();
+    setMailTransport({
+      sendMail: async (mail) => {
+        const match = String(mail.text || '').match(/\b(\d{6})\b/);
+        if (match) sentOtps.set(String(mail.to).toLowerCase(), match[1]);
+        return { messageId: 'mock-id' };
+      }
+    });
+    try {
+      let codeNum = 9101;
+      for (const attemptedRole of ['admin', 'agent']) {
+        const email = `public-${attemptedRole}@smartdesk.test`;
+        const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: `Public ${attemptedRole}`,
+            username: `public.${attemptedRole}`,
+            email,
+            department: 'Finance',
+            employeeCode: `EMP-${codeNum++}`,
+            password: 'Employee!Pass123',
+            confirmPassword: 'Employee!Pass123',
+            role: attemptedRole
+          })
+        });
+        assert.equal(regRes.status, 202);
+        const regBody = await regRes.json();
+        assert.equal(regBody.requiresVerification, true);
+        assert.equal(regBody.otp, undefined);
+
+        const otp = sentOtps.get(email.toLowerCase());
+        assert.match(otp, /^\d{6}$/);
+
+        const verRes = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, otp })
+        });
+        assert.equal(verRes.status, 201);
+        const verBody = await verRes.json();
+        assert.equal(verBody.success, true);
+        assert.equal(verBody.user.role, 'employee');
+        assert.equal(verBody.user.emailVerified, true);
+      }
+    } finally {
+      setMailTransport(null);
     }
   });
 

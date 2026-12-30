@@ -39,8 +39,8 @@ class NotFoundError extends AppError {
 }
 
 class ConflictError extends AppError {
-  constructor(message = 'Resource conflict.') {
-    super(message, { statusCode: 409, code: 'CONFLICT', expose: true });
+  constructor(message = 'Resource conflict.', details = undefined) {
+    super(message, { statusCode: 409, code: 'CONFLICT', details, expose: true });
   }
 }
 
@@ -63,8 +63,8 @@ class UnprocessableError extends AppError {
 }
 
 class RateLimitError extends AppError {
-  constructor(message = 'Too many requests. Please try again later.') {
-    super(message, { statusCode: 429, code: 'RATE_LIMITED', expose: true });
+  constructor(message = 'Too many requests. Please try again later.', details = undefined) {
+    super(message, { statusCode: 429, code: 'RATE_LIMITED', details, expose: true });
   }
 }
 

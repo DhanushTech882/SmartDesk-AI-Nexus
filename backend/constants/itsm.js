@@ -41,6 +41,69 @@ const DEPARTMENTS = Object.freeze([
   'Accounts Team'
 ]);
 
+// Approved departments for Admin-created IT Support Agent accounts
+const AGENT_DEPARTMENTS = Object.freeze([
+  'Networking',
+  'Software',
+  'Hardware',
+  'Security'
+]);
+
+const WORKFLOW_STAGES = Object.freeze([
+  'OPEN',
+  'ASSIGNED',
+  'IN_PROGRESS',
+  'WAITING_EMPLOYEE',
+  'RESOLVED_PENDING_ADMIN',
+  'CLOSED'
+]);
+
+const CATEGORY_TO_AGENT_DEPT = Object.freeze({
+  Networking: 'Networking',
+  Hardware: 'Hardware',
+  Cybersecurity: 'Security',
+  'Email & Collaboration': 'Software',
+  'Application Support': 'Software',
+  Infrastructure: 'Software',
+  Accounts: 'Software',
+  Management: 'Software'
+});
+
+const AGENT_DEPT_TO_TEAM = Object.freeze({
+  Networking: 'Networking Team',
+  Software: 'Application Support Team',
+  Hardware: 'Hardware Support Team',
+  Security: 'Cybersecurity Team'
+});
+
+function recommendAgentDepartment(category, explicitDepartment) {
+  if (explicitDepartment && AGENT_DEPARTMENTS.includes(explicitDepartment)) {
+    return explicitDepartment;
+  }
+  const normalized = normalizeCategory(category);
+  return CATEGORY_TO_AGENT_DEPT[normalized] || 'Software';
+}
+
+// Approved organizational departments for employee self-registration and profile selection
+const EMPLOYEE_DEPARTMENTS = Object.freeze([
+  'Engineering',
+  'IT Support',
+  'IT Administration',
+  'Finance',
+  'Human Resources',
+  'Operations',
+  'Testing',
+  'Security',
+  'Product',
+  'Sales',
+  'Marketing',
+  'Legal',
+  'Customer Support',
+  'SRE',
+  'General',
+  ...DEPARTMENTS
+]);
+
 const SENTIMENTS = Object.freeze(['Positive', 'Neutral', 'Frustrated', 'Angry']);
 const EMOTIONS = Object.freeze(['Calm', 'Anxious', 'Frustrated', 'Upset', 'Positive', 'Neutral', 'Angry']);
 
@@ -198,6 +261,11 @@ module.exports = {
   RESOLVED_STATUSES,
   CATEGORIES,
   DEPARTMENTS,
+  AGENT_DEPARTMENTS,
+  WORKFLOW_STAGES,
+  CATEGORY_TO_AGENT_DEPT,
+  AGENT_DEPT_TO_TEAM,
+  EMPLOYEE_DEPARTMENTS,
   SENTIMENTS,
   EMOTIONS,
   RUNBOOK_ACTIONS,
@@ -209,5 +277,6 @@ module.exports = {
   normalizePriority,
   normalizeSentiment,
   normalizeRunbook,
-  defaultTeamForCategory
+  defaultTeamForCategory,
+  recommendAgentDepartment
 };

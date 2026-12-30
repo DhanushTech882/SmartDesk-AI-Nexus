@@ -37,6 +37,33 @@ export const DEPARTMENTS = [
 ] as const;
 export type DepartmentTeam = (typeof DEPARTMENTS)[number];
 
+export const AGENT_DEPARTMENTS = [
+  "Networking",
+  "Software",
+  "Hardware",
+  "Security",
+] as const;
+export type AgentDepartment = (typeof AGENT_DEPARTMENTS)[number];
+
+export const EMPLOYEE_DEPARTMENTS = [
+  "Engineering",
+  "IT Support",
+  "IT Administration",
+  "Finance",
+  "Human Resources",
+  "Operations",
+  "Testing",
+  "Security",
+  "Product",
+  "Sales",
+  "Marketing",
+  "Legal",
+  "Customer Support",
+  "SRE",
+  "General",
+  ...DEPARTMENTS,
+] as const;
+
 export const SLA_HOURS_BY_PRIORITY: Record<Priority, { response: number; resolution: number }> = {
   Critical: { response: 0.5, resolution: 2 },
   High: { response: 1, resolution: 4 },

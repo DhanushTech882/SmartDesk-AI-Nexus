@@ -15,6 +15,7 @@ if (!TEST_DB_URL) {
   const { getDbClient, getPool, query, withTransaction, checkHealth, closePool } = require('../db/pool');
   const { bootstrapAdmin } = require('../db/bootstrapAdmin');
   const { registerUser, loginUser, verifySessionToken, revokeSessionToken } = require('../services/authService');
+  const { setMailTransport } = require('../services/emailService');
   const { createApp } = require('../server');
 
   const runTag = crypto.randomBytes(4).toString('hex');
@@ -91,11 +92,13 @@ if (!TEST_DB_URL) {
           await query('DELETE FROM audit_logs WHERE metadata->>\'targetUserId\' = ANY($1::text[])', [created.userIds]);
           await query('DELETE FROM users WHERE id = ANY($1::uuid[])', [created.userIds]);
         }
+        await query('DELETE FROM pending_registrations WHERE email_norm = ANY($1::text[])', [Object.values(emails)]);
         // Clean any cluster incidents created only by our test run's category volume if empty
         await query('DELETE FROM incidents i WHERE NOT EXISTS (SELECT 1 FROM incident_tickets it WHERE it.incident_id = i.id)');
       } catch (cleanupErr) {
         console.error('PG_TEST_CLEANUP_ERROR:', cleanupErr.message);
       } finally {
+        setMailTransport(null);
         if (server) await new Promise((resolve) => server.close(resolve));
         await closePool();
       }
@@ -108,7 +111,7 @@ if (!TEST_DB_URL) {
       assert.ok(health.serverTimeUtc);
 
       const verRes = await query('SELECT version() AS v');
-      assert.match(verRes.rows[0].v, /PostgreSQL 16/i);
+      assert.match(verRes.rows[0].v, /PostgreSQL (16|17)/i);
 
       const tzRes = await query('SHOW timezone');
       assert.equal(tzRes.rows[0].TimeZone, 'UTC');
@@ -206,34 +209,89 @@ if (!TEST_DB_URL) {
       });
       assert.equal(spoofed.status, 401);
 
-      // Register employee A, employee B, and agent (public registration ignores spoofed role)
-      const regA = await fetch(`${baseUrl}/api/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: emails.empA, password: testPwd, fullName: `Alice ${runTag}`, department: 'Engineering', role: 'admin' })
+      // Register employee A, employee B, and agent via full OTP flow (public registration ignores spoofed role)
+      const sentOtps = new Map();
+      setMailTransport({
+        sendMail: async (mail) => {
+          const match = String(mail.text || '').match(/\b(\d{6})\b/);
+          if (match) sentOtps.set(String(mail.to).toLowerCase(), match[1]);
+          return { messageId: 'pg-mock' };
+        }
       });
-      assert.equal(regA.status, 201);
-      empA = (await regA.json()).user;
+
+      const registerAndVerify = async ({ email, username, fullName, department, employeeCode, role }) => {
+        const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName,
+            username,
+            email,
+            department,
+            employeeCode,
+            password: testPwd,
+            confirmPassword: testPwd,
+            ...(role ? { role } : {})
+          })
+        });
+        assert.equal(regRes.status, 202);
+        const otp = sentOtps.get(email.toLowerCase());
+        assert.match(otp, /^\d{6}$/);
+        const verRes = await fetch(`${baseUrl}/api/auth/verify-otp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, otp })
+        });
+        assert.equal(verRes.status, 201);
+        return (await verRes.json()).user;
+      };
+
+      const numSuffix = String((parseInt(runTag.slice(0, 4), 16) % 8000) + 1000);
+      empA = await registerAndVerify({
+        email: emails.empA,
+        username: `alice.${runTag}`,
+        fullName: `Alice ${runTag}`,
+        department: 'Engineering',
+        employeeCode: `EMP-1${numSuffix}`,
+        role: 'admin'
+      });
       assert.equal(empA.role, 'employee');
       created.userIds.push(empA.id);
 
-      const regB = await fetch(`${baseUrl}/api/auth/register`, {
+      // Duplicate username / email / employeeCode on PostgreSQL must return 409
+      const dupPg = await fetch(`${baseUrl}/api/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: emails.empB, password: testPwd, fullName: `Bob ${runTag}`, department: 'Finance' })
+        body: JSON.stringify({
+          fullName: 'Dup User',
+          username: `ALICE.${runTag}`,
+          email: `dup-${emails.empA}`,
+          department: 'Engineering',
+          employeeCode: `EMP-9${numSuffix}`,
+          password: testPwd,
+          confirmPassword: testPwd
+        })
       });
-      assert.equal(regB.status, 201);
-      empB = (await regB.json()).user;
+      assert.equal(dupPg.status, 409);
+
+      empB = await registerAndVerify({
+        email: emails.empB,
+        username: `bob.${runTag}`,
+        fullName: `Bob ${runTag}`,
+        department: 'Finance',
+        employeeCode: `EMP-2${numSuffix}`
+      });
       created.userIds.push(empB.id);
 
-      const regAgent = await fetch(`${baseUrl}/api/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: emails.agent, password: testPwd, fullName: `Devon ${runTag}`, department: 'IT Support' })
+      agent = await registerAndVerify({
+        email: emails.agent,
+        username: `devon.${runTag}`,
+        fullName: `Devon ${runTag}`,
+        department: 'IT Support',
+        employeeCode: `EMP-3${numSuffix}`
       });
-      assert.equal(regAgent.status, 201);
-      agent = (await regAgent.json()).user;
       created.userIds.push(agent.id);
+      setMailTransport(null);
 
       adminToken = (await loginUser({ email: emails.admin, password: strongAdminPwd })).session.token;
       agentToken = (await loginUser({ email: emails.agent, password: testPwd })).session.token;

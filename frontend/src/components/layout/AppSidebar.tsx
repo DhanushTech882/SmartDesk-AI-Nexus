@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Sparkles,
   Users,
+  CheckSquare,
 } from "lucide-react";
 
 interface AppSidebarProps {
@@ -35,6 +36,15 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   const pathname = usePathname();
   const { user, companyName } = useAuth();
   const currentRole = user?.role || "employee";
+
+  React.useEffect(() => {
+    if (!isMobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseMobile();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobileOpen, onCloseMobile]);
 
   const navigationSections = [
     {
@@ -83,6 +93,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           icon: Radio,
           roleAllowed: ["agent", "admin"],
           badge: "Live",
+        },
+        {
+          label: "Pending Reviews",
+          href: "/resolutions",
+          icon: CheckSquare,
+          roleAllowed: ["admin"],
+          badge: "Queue",
         },
         {
           label: "SLA & Analytics",

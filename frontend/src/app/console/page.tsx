@@ -21,6 +21,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
 import {
   DEPARTMENTS,
@@ -44,6 +45,9 @@ interface TicketRecord {
   assigned_team: string;
   assigned_agent_id?: string | null;
   assigned_agent_name?: string | null;
+  workflow_stage?: string | null;
+  department?: string | null;
+  recommended_agent_department?: string | null;
   summary: string;
   suggested_resolution: string;
   resolution_notes?: string | null;
@@ -80,6 +84,7 @@ interface TicketComment {
   author_role?: string | null;
   body: string;
   is_internal: boolean;
+  visibility?: string;
   created_at: string;
 }
 
@@ -95,6 +100,8 @@ interface StatusHistoryEntry {
 const RESOLVED_STATUS_SET = new Set(["Resolved", "Resolved (Autonomous)", "Closed"]);
 
 function AgentCommandCenterContent() {
+  const { user: currentUser } = useAuth();
+  const isAdmin = currentUser?.role === "admin";
   const [tickets, setTickets] = useState<TicketRecord[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<TicketRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -133,9 +140,29 @@ function AgentCommandCenterContent() {
   // Comment & Internal Note composer
   const [commentBody, setCommentBody] = useState("");
   const [isInternalNote, setIsInternalNote] = useState(false);
+  const [commentVisibility, setCommentVisibility] = useState<"public" | "internal" | "agent_admin">("public");
   const [isPostingComment, setIsPostingComment] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [commentSuccess, setCommentSuccess] = useState<string | null>(null);
+
+  // Enterprise lifecycle state
+  const [adminAgentId, setAdminAgentId] = useState("");
+  const [adminAssignConfirmed, setAdminAssignConfirmed] = useState(false);
+  const [adminAssignBusy, setAdminAssignBusy] = useState(false);
+  const [adminAssignMsg, setAdminAssignMsg] = useState<string | null>(null);
+  const [adminAssignErr, setAdminAssignErr] = useState<string | null>(null);
+
+  const [acceptBusy, setAcceptBusy] = useState(false);
+  const [reqInfoMsg, setReqInfoMsg] = useState("");
+  const [reqInfoBusy, setReqInfoBusy] = useState(false);
+  const [workflowMsg, setWorkflowMsg] = useState<string | null>(null);
+  const [workflowErr, setWorkflowErr] = useState<string | null>(null);
+
+  const [resSummary, setResSummary] = useState("");
+  const [resSteps, setResSteps] = useState("");
+  const [resNotes, setResNotes] = useState("");
+  const [resConfirmed, setResConfirmed] = useState(false);
+  const [submittingRes, setSubmittingRes] = useState(false);
 
   // Real <audio> playback state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -240,6 +267,18 @@ function AgentCommandCenterContent() {
     setStatusNote("");
     setAssignReason("");
     setCommentBody("");
+    setCommentVisibility("public");
+    setIsInternalNote(false);
+    setAdminAssignConfirmed(false);
+    setAdminAssignMsg(null);
+    setAdminAssignErr(null);
+    setWorkflowMsg(null);
+    setWorkflowErr(null);
+    setReqInfoMsg("");
+    setResSummary("");
+    setResSteps("");
+    setResNotes("");
+    setResConfirmed(false);
     setComments([]);
     setStatusHistory([]);
 
@@ -358,15 +397,18 @@ function AgentCommandCenterContent() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             body: commentBody.trim(),
-            isInternal: isInternalNote,
+            isInternal: commentVisibility !== "public",
+            visibility: commentVisibility,
           }),
         }
       );
       setComments((prev) => [...prev, data.comment]);
       setCommentBody("");
       setCommentSuccess(
-        data.comment.is_internal
+        data.comment.visibility === "internal"
           ? "Internal note saved (hidden from employee)."
+          : data.comment.visibility === "agent_admin"
+          ? "Agent/Admin message saved (hidden from employee)."
           : "Public reply sent to employee."
       );
       await fetchTickets();
@@ -442,9 +484,109 @@ function AgentCommandCenterContent() {
 
   const useTemplateInReply = (text: string) => {
     setIsInternalNote(false);
+    setCommentVisibility("public");
     setCommentBody(text);
     setCommentError(null);
     setCommentSuccess("Template loaded into Public Reply composer.");
+  };
+
+  const handleAdminAssignAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || !adminAgentId || !adminAssignConfirmed) return;
+    setAdminAssignBusy(true);
+    setAdminAssignMsg(null);
+    setAdminAssignErr(null);
+    try {
+      const data = await apiFetch<{
+        message: string;
+        emails?: { agent?: { delivered?: boolean }; employee?: { delivered?: boolean } };
+      }>(`/api/tickets/${selectedTicket.ticket_id}/assign-agent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agentId: adminAgentId,
+          reason: assignReason.trim() || null,
+          confirmed: true,
+        }),
+      });
+      const emailSummary = `Agent email: ${data.emails?.agent?.delivered ? "sent" : "not delivered"} • Employee email: ${data.emails?.employee?.delivered ? "sent" : "not delivered"}`;
+      setAdminAssignMsg(`${data.message} (${emailSummary})`);
+      setAdminAssignConfirmed(false);
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+    } catch (err: any) {
+      setAdminAssignErr(err?.message || "Failed to assign Agent.");
+    } finally {
+      setAdminAssignBusy(false);
+    }
+  };
+
+  const handleAcceptTicket = async () => {
+    if (!selectedTicket) return;
+    setAcceptBusy(true);
+    setWorkflowMsg(null);
+    setWorkflowErr(null);
+    try {
+      const data = await apiFetch<{ message: string }>(`/api/tickets/${selectedTicket.ticket_id}/accept`, {
+        method: "POST",
+      });
+      setWorkflowMsg(data.message);
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+    } catch (err: any) {
+      setWorkflowErr(err?.message || "Failed to accept ticket.");
+    } finally {
+      setAcceptBusy(false);
+    }
+  };
+
+  const handleRequestInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || reqInfoMsg.trim().length < 3) return;
+    setReqInfoBusy(true);
+    setWorkflowMsg(null);
+    setWorkflowErr(null);
+    try {
+      const data = await apiFetch<{ message: string }>(`/api/tickets/${selectedTicket.ticket_id}/request-info`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: reqInfoMsg.trim() }),
+      });
+      setReqInfoMsg("");
+      setWorkflowMsg(data.message);
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+    } catch (err: any) {
+      setWorkflowErr(err?.message || "Failed to request additional info.");
+    } finally {
+      setReqInfoBusy(false);
+    }
+  };
+
+  const handleSubmitResolution = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || !resConfirmed) return;
+    setSubmittingRes(true);
+    setWorkflowMsg(null);
+    setWorkflowErr(null);
+    try {
+      const data = await apiFetch<{ message: string }>(`/api/tickets/${selectedTicket.ticket_id}/submit-resolution`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          resolutionSummary: resSummary.trim(),
+          troubleshootingSteps: resSteps.trim(),
+          resolutionNotes: resNotes.trim() || null,
+        }),
+      });
+      setResSummary("");
+      setResSteps("");
+      setResNotes("");
+      setResConfirmed(false);
+      setWorkflowMsg(data.message);
+      await Promise.all([fetchTickets(), fetchTicketDetails(selectedTicket.ticket_id)]);
+    } catch (err: any) {
+      setWorkflowErr(err?.message || "Failed to submit resolution for review.");
+    } finally {
+      setSubmittingRes(false);
+    }
   };
 
   const filteredTickets = tickets.filter((t) => {
@@ -470,7 +612,7 @@ function AgentCommandCenterContent() {
           <div>
             <h1 className="text-lg font-bold text-white tracking-tight flex items-center gap-2">
               <span>IT Agent Command Center</span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 font-mono">
+              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 font-mono whitespace-nowrap shrink-0">
                 {tickets.length} In Queue
               </span>
             </h1>
@@ -803,16 +945,17 @@ function AgentCommandCenterContent() {
 
                 {/* Reply / Internal Note Composer */}
                 <form onSubmit={handlePostComment} className="space-y-2 bg-slate-950 border border-slate-800 rounded-xl p-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         setIsInternalNote(false);
+                        setCommentVisibility("public");
                         setCommentSuccess(null);
                         setCommentError(null);
                       }}
                       className={`px-2.5 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition-colors ${
-                        !isInternalNote
+                        commentVisibility === "public"
                           ? "bg-indigo-600 text-white"
                           : "bg-slate-800 text-slate-400 hover:text-slate-200"
                       }`}
@@ -824,11 +967,12 @@ function AgentCommandCenterContent() {
                       type="button"
                       onClick={() => {
                         setIsInternalNote(true);
+                        setCommentVisibility("internal");
                         setCommentSuccess(null);
                         setCommentError(null);
                       }}
                       className={`px-2.5 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition-colors ${
-                        isInternalNote
+                        commentVisibility === "internal"
                           ? "bg-amber-600 text-white"
                           : "bg-slate-800 text-slate-400 hover:text-slate-200"
                       }`}
@@ -836,7 +980,24 @@ function AgentCommandCenterContent() {
                       <Lock className="w-3 h-3" />
                       <span>Internal Note</span>
                     </button>
-                    {isInternalNote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsInternalNote(true);
+                        setCommentVisibility("agent_admin");
+                        setCommentSuccess(null);
+                        setCommentError(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                        commentVisibility === "agent_admin"
+                          ? "bg-purple-600 text-white"
+                          : "bg-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Shield className="w-3 h-3" />
+                      <span>Agent ↔ Admin</span>
+                    </button>
+                    {commentVisibility !== "public" && (
                       <span className="text-[10px] text-amber-300 ml-auto">Hidden from employee</span>
                     )}
                   </div>
@@ -953,7 +1114,7 @@ function AgentCommandCenterContent() {
                       onChange={(e) => setEditStatus(e.target.value)}
                       className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"
                     >
-                      {STATUSES.map((s) => (
+                      {STATUSES.filter((s) => isAdmin || s !== "Closed").map((s) => (
                         <option key={s} value={s}>{s}</option>
                       ))}
                     </select>
@@ -1007,7 +1168,7 @@ function AgentCommandCenterContent() {
                     {isSavingTriage ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                     <span>Save Changes</span>
                   </button>
-                  {!isSelectedResolved && (
+                  {isAdmin && !isSelectedResolved && (
                     <button
                       type="button"
                       disabled={isSavingTriage}
@@ -1019,6 +1180,152 @@ function AgentCommandCenterContent() {
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* Enterprise Lifecycle Actions */}
+              <div className="p-4 bg-slate-950 border border-purple-800/60 rounded-xl space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-purple-300">
+                    Workflow Stage
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-950 text-purple-200 border border-purple-700">
+                    {selectedTicket.workflow_stage || "OPEN"}
+                  </span>
+                </div>
+
+                {workflowErr && <p role="alert" className="text-[11px] text-red-300 bg-red-950/70 border border-red-800 rounded p-2">{workflowErr}</p>}
+                {workflowMsg && <p role="status" className="text-[11px] text-emerald-300 bg-emerald-950/60 border border-emerald-800 rounded p-2">{workflowMsg}</p>}
+
+                {/* Accept Ticket (shown only when OPEN, ASSIGNED, or WAITING_EMPLOYEE) */}
+                {["OPEN", "ASSIGNED", "WAITING_EMPLOYEE"].includes(selectedTicket.workflow_stage || "OPEN") && (
+                  <button
+                    type="button"
+                    disabled={acceptBusy}
+                    onClick={handleAcceptTicket}
+                    className="w-full py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    {acceptBusy ? "Accepting..." : "Accept Ticket (Move to IN_PROGRESS)"}
+                  </button>
+                )}
+
+                {/* Request Additional Info */}
+                {selectedTicket.workflow_stage !== "CLOSED" && (
+                  <form onSubmit={handleRequestInfo} className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <label className="block text-[10px] font-semibold text-slate-400">
+                      Request Info from Employee (pauses SLA & emails)
+                    </label>
+                    <input
+                      type="text"
+                      value={reqInfoMsg}
+                      onChange={(e) => setReqInfoMsg(e.target.value)}
+                      placeholder="Ask for logs, screenshot, or timestamp..."
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={reqInfoBusy || reqInfoMsg.trim().length < 3}
+                      className="w-full py-1.5 rounded-lg bg-amber-700 hover:bg-amber-600 disabled:opacity-40 text-white text-[11px] font-bold"
+                    >
+                      {reqInfoBusy ? "Sending..." : "Request Additional Info"}
+                    </button>
+                  </form>
+                )}
+
+                {/* Submit Resolution for Admin Review (Agents cannot close directly!) */}
+                {selectedTicket.workflow_stage !== "CLOSED" && (
+                  <form onSubmit={handleSubmitResolution} className="space-y-2 pt-2 border-t border-slate-800">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                      Submit Resolution for Admin Approval
+                    </p>
+                    <input
+                      type="text"
+                      required
+                      value={resSummary}
+                      onChange={(e) => setResSummary(e.target.value)}
+                      placeholder="Resolution summary (required)"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500"
+                    />
+                    <textarea
+                      rows={2}
+                      required
+                      value={resSteps}
+                      onChange={(e) => setResSteps(e.target.value)}
+                      placeholder="Troubleshooting steps performed (required)"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 resize-none"
+                    />
+                    <input
+                      type="text"
+                      value={resNotes}
+                      onChange={(e) => setResNotes(e.target.value)}
+                      placeholder="Optional extra resolution notes"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500"
+                    />
+                    <label className="flex items-center gap-2 text-[10px] text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={resConfirmed}
+                        onChange={(e) => setResConfirmed(e.target.checked)}
+                      />
+                      <span>Confirm issue is resolved and ready for Admin review.</span>
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={submittingRes || !resConfirmed || resSummary.trim().length < 5 || resSteps.trim().length < 3}
+                      className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold"
+                    >
+                      {submittingRes ? "Submitting..." : "SUBMIT FOR ADMIN REVIEW"}
+                    </button>
+                  </form>
+                )}
+
+                {/* Admin-only Agent Assignment w/ Recommendation & Dual Emails */}
+                {isAdmin && (
+                  <form onSubmit={handleAdminAssignAgent} className="space-y-2 pt-3 border-t border-slate-800">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                      Admin Agent Assignment (Emails Agent + Employee)
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      Recommended department:{" "}
+                      <strong className="text-cyan-300">
+                        {selectedTicket.recommended_agent_department || "Software"}
+                      </strong>
+                    </p>
+                    <select
+                      value={adminAgentId}
+                      onChange={(e) => setAdminAgentId(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="">Select active Agent...</option>
+                      {agents
+                        .filter((a) => a.role === "agent")
+                        .map((a) => {
+                          const isRec = a.department === selectedTicket.recommended_agent_department;
+                          return (
+                            <option key={a.id} value={a.id}>
+                              {a.fullName} — {a.department}{isRec ? " (Recommended)" : ""}
+                            </option>
+                          );
+                        })}
+                    </select>
+                    <label className="flex items-center gap-2 text-[10px] text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={adminAssignConfirmed}
+                        onChange={(e) => setAdminAssignConfirmed(e.target.checked)}
+                      />
+                      <span>Confirm assigning this Agent & sending notifications.</span>
+                    </label>
+                    {adminAssignErr && <p className="text-[10px] text-red-300">{adminAssignErr}</p>}
+                    {adminAssignMsg && <p className="text-[10px] text-emerald-300">{adminAssignMsg}</p>}
+                    <button
+                      type="submit"
+                      disabled={adminAssignBusy || !adminAgentId || !adminAssignConfirmed}
+                      className="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold"
+                    >
+                      {adminAssignBusy ? "Assigning..." : "Assign Agent & Send Emails"}
+                    </button>
+                  </form>
+                )}
               </div>
 
               {/* Ticket Assignment */}

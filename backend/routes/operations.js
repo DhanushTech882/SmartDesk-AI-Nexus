@@ -75,6 +75,56 @@ router.get(
   })
 );
 
+// Pending & Approved-Awaiting-Email Resolutions Queue (Admin only)
+router.get(
+  '/resolutions/pending',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (req, res) => {
+    const rows = await query(
+      `SELECT
+         r.id AS resolution_id,
+         r.ticket_id,
+         r.resolution_summary,
+         r.troubleshooting_steps,
+         r.resolution_notes,
+         r.status AS resolution_status,
+         r.admin_comment,
+         r.final_email_subject,
+         r.final_email_body,
+         r.final_email_recipient,
+         r.final_email_status,
+         r.final_email_sent_at,
+         r.final_email_error,
+         r.created_at AS submitted_at,
+         r.reviewed_at,
+         u_sub.full_name AS submitted_by_name,
+         u_sub.department AS submitted_by_department,
+         t.ticket_number,
+         t.title AS ticket_title,
+         t.category,
+         t.priority,
+         t.workflow_stage,
+         t.status AS ticket_status,
+         t.requester_name,
+         t.requester_email,
+         t.assigned_agent_id,
+         u_agent.full_name AS assigned_agent_name,
+         t.assigned_team
+       FROM ticket_resolutions r
+       INNER JOIN tickets t ON t.id = r.ticket_id
+       LEFT JOIN users u_sub ON u_sub.id = r.submitted_by_id
+       LEFT JOIN users u_agent ON u_agent.id = t.assigned_agent_id
+       WHERE t.archived_at IS NULL
+         AND t.workflow_stage != 'CLOSED'
+         AND r.status IN ('pending_admin', 'approved')
+       ORDER BY r.created_at DESC`
+    );
+
+    return res.status(200).json({ success: true, resolutions: rows.rows });
+  })
+);
+
 // Active IT Agents & Admins directory for ticket assignment (Agent / Admin only; safe fields only)
 router.get(
   '/agents',
@@ -256,27 +306,40 @@ router.get(
       });
     }
 
-    // 2. Explicit ticket-scoped rows in notifications table (ownership enforced)
+    // 2. Explicit ticket-scoped rows in notifications table (role & ownership strictly enforced)
     const explicitNotifRes = isEmployee
       ? await query(
-          `SELECT n.id, n.ticket_id, t.ticket_number, n.severity, n.title, n.message, n.affected_service, n.created_at
-           FROM notifications n
-           INNER JOIN tickets t ON t.id = n.ticket_id
-           WHERE n.channel != 'portal_banner'
-             AND t.archived_at IS NULL
-             AND t.requester_id = $1
-           ORDER BY n.created_at DESC
-           LIMIT 25`,
-          [req.user.id]
-        )
-      : await query(
-          `SELECT n.id, n.ticket_id, t.ticket_number, n.severity, n.title, n.message, n.affected_service, n.created_at
+          `SELECT n.id, n.ticket_id, t.ticket_number, n.severity, n.title, n.message, n.affected_service, n.event_type, n.created_at
            FROM notifications n
            LEFT JOIN tickets t ON t.id = n.ticket_id
            WHERE n.channel != 'portal_banner'
+             AND (
+               n.recipient_user_id = $1
+               OR (n.recipient_user_id IS NULL AND n.recipient_role IS NULL AND t.requester_id = $1 AND t.archived_at IS NULL)
+             )
            ORDER BY n.created_at DESC
-           LIMIT 25`
-        );
+           LIMIT 30`,
+          [req.user.id]
+        )
+      : req.user.role === 'agent'
+        ? await query(
+            `SELECT n.id, n.ticket_id, t.ticket_number, n.severity, n.title, n.message, n.affected_service, n.event_type, n.created_at
+             FROM notifications n
+             LEFT JOIN tickets t ON t.id = n.ticket_id
+             WHERE n.channel != 'portal_banner'
+               AND (n.recipient_user_id = $1 OR n.recipient_role = 'agent' OR (n.recipient_user_id IS NULL AND n.recipient_role IS NULL))
+             ORDER BY n.created_at DESC
+             LIMIT 30`,
+            [req.user.id]
+          )
+        : await query(
+            `SELECT n.id, n.ticket_id, t.ticket_number, n.severity, n.title, n.message, n.affected_service, n.event_type, n.created_at
+             FROM notifications n
+             LEFT JOIN tickets t ON t.id = n.ticket_id
+             WHERE n.channel != 'portal_banner'
+             ORDER BY n.created_at DESC
+             LIMIT 30`
+          );
     for (const n of explicitNotifRes.rows) {
       items.push({
         id: `notif:${n.id}`,

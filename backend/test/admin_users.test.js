@@ -294,4 +294,227 @@ test('Admin User & Role Management — RBAC, Validation, Last-Admin Protection &
     const auditRes = await query("SELECT details FROM audit_logs WHERE action = 'USER_STATUS_UPDATED'");
     assert.equal(auditRes.rowCount, 2);
   });
+
+  await t.test('POST /api/users blocks unauthenticated (401), employee (403), and agent (403)', async () => {
+    // Refresh employee token (previous test revoked the earlier session during deactivation)
+    empToken = (await loginUser({ email: emp.email, password: 'Password123!' })).session.token;
+
+    const payload = {
+      fullName: 'Unauth Agent',
+      email: 'unauth.agent@smartdesk.test',
+      employeeCode: 'EMP-9001',
+      department: 'Networking',
+      role: 'agent',
+      password: 'Agent!Pass#2026',
+      confirmPassword: 'Agent!Pass#2026'
+    };
+
+    assert.equal(
+      (await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })).status,
+      401
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${empToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })).status,
+      403
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })).status,
+      403
+    );
+  });
+
+  await t.test('POST /api/users validates department, role lock, employee code, and password rules', async () => {
+    const base = {
+      fullName: 'Validation Agent',
+      email: 'val.agent@smartdesk.test',
+      employeeCode: 'EMP-3001',
+      department: 'Networking',
+      role: 'agent',
+      password: 'Agent!Pass#2026',
+      confirmPassword: 'Agent!Pass#2026'
+    };
+
+    // Invalid departments
+    for (const badDept of ['Marketing', 'IT Support', 'Networking Team', '']) {
+      const r = await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...base, department: badDept })
+      });
+      assert.equal(r.status, 400, `Expected 400 for invalid department "${badDept}"`);
+    }
+
+    // Attempted role escalation (admin / employee / superadmin)
+    for (const badRole of ['admin', 'employee', 'superadmin']) {
+      const r = await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...base, role: badRole })
+      });
+      assert.equal(r.status, 400, `Expected 400 for non-agent role "${badRole}"`);
+    }
+
+    // Invalid employee code
+    assert.equal(
+      (await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...base, employeeCode: 'BADCODE' })
+      })).status,
+      400
+    );
+
+    // Weak password & mismatch
+    assert.equal(
+      (await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...base, password: 'weak', confirmPassword: 'weak' })
+      })).status,
+      400
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...base, confirmPassword: 'Different!Pass#2026' })
+      })).status,
+      400
+    );
+  });
+
+  await t.test('Admin creates Agent accounts for all 4 departments, blocks duplicates, hashes passwords, logs audit', async () => {
+    const departments = [
+      { dept: 'Networking', code: 'emp-4001', email: 'Net.Agent@SmartDesk.Test', name: 'Net Agent' },
+      { dept: 'Software', code: 'EMP-4002', email: 'soft.agent@smartdesk.test', name: 'Soft Agent' },
+      { dept: 'Hardware', code: 'EMP-4003', email: 'hard.agent@smartdesk.test', name: 'Hard Agent' },
+      { dept: 'Security', code: 'EMP-4004', email: 'sec.agent@smartdesk.test', name: 'Sec Agent' }
+    ];
+    const tempPass = 'Agent!Strong#2026';
+
+    const createdIds = [];
+    for (const item of departments) {
+      const res = await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: item.name,
+          email: item.email,
+          employeeCode: item.code,
+          department: item.dept,
+          password: tempPass,
+          confirmPassword: tempPass
+        })
+      });
+      assert.equal(res.status, 201, `Expected 201 creating ${item.dept} agent`);
+      const json = await res.json();
+      assert.equal(json.success, true);
+      assert.equal(json.user.role, 'agent');
+      assert.equal(json.user.department, item.dept);
+      assert.equal(json.user.email, item.email.toLowerCase());
+      assert.equal(json.user.employeeCode, item.code.toUpperCase());
+      assert.equal(json.user.isActive, true);
+      assert.equal('password_hash' in json.user, false);
+      assert.equal('password' in json.user, false);
+      assert.equal('token_hash' in json.user, false);
+      createdIds.push(json.user.id);
+
+      // Verify password hashed (never plaintext)
+      const dbRow = await query('SELECT password_hash FROM users WHERE id = $1', [json.user.id]);
+      assert.equal(dbRow.rowCount, 1);
+      assert.notEqual(dbRow.rows[0].password_hash, tempPass);
+      assert.ok(dbRow.rows[0].password_hash.startsWith('$2'));
+
+      // Verify created agent can actually log in (HTTP-only cookie) and CANNOT access admin user APIs
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: item.email.toLowerCase(), password: tempPass })
+      });
+      assert.equal(loginRes.status, 200);
+      const setCookie = loginRes.headers.get('set-cookie') || '';
+      const cookieHeader = setCookie.split(';')[0];
+      assert.ok(cookieHeader.length > 0, 'Expected session cookie on login');
+      assert.equal(
+        (await fetch(`${baseUrl}/api/users`, { headers: { Cookie: cookieHeader } })).status,
+        403
+      );
+      assert.equal(
+        (await fetch(`${baseUrl}/api/users`, {
+          method: 'POST',
+          headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: 'Escalated',
+            email: 'esc@smartdesk.test',
+            employeeCode: 'EMP-9999',
+            department: 'Security',
+            password: tempPass,
+            confirmPassword: tempPass
+          })
+        })).status,
+        403
+      );
+    }
+
+    // Duplicate email (case-insensitive) -> 409
+    const dupEmailRes = await fetch(`${baseUrl}/api/users`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Dup Email',
+        email: 'NET.AGENT@SMARTDESK.TEST',
+        employeeCode: 'EMP-5001',
+        department: 'Networking',
+        password: tempPass,
+        confirmPassword: tempPass
+      })
+    });
+    assert.equal(dupEmailRes.status, 409);
+
+    // Duplicate employee code (case-insensitive) -> 409
+    const dupCodeRes = await fetch(`${baseUrl}/api/users`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${admin1Token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fullName: 'Dup Code',
+        email: 'unique.code@smartdesk.test',
+        employeeCode: 'emp-4002',
+        department: 'Software',
+        password: tempPass,
+        confirmPassword: tempPass
+      })
+    });
+    assert.equal(dupCodeRes.status, 409);
+
+    // GET /api/users includes agentDepartments & emailDeliveryConfigured, and preserves existing accounts
+    const listJson = await (await fetch(`${baseUrl}/api/users`, {
+      headers: { Authorization: `Bearer ${admin1Token}` }
+    })).json();
+    assert.deepEqual(listJson.agentDepartments, ['Networking', 'Software', 'Hardware', 'Security']);
+    assert.equal(typeof listJson.emailDeliveryConfigured, 'boolean');
+    assert.equal(listJson.summary.admins, 1);
+    assert.equal(listJson.summary.employees, 1);
+    assert.equal(listJson.summary.agents, 5); // 1 original + 4 newly created
+
+    // Audit log recorded all 4 AGENT_ACCOUNT_CREATED entries with zero password leakage
+    const auditRes = await query("SELECT details, metadata FROM audit_logs WHERE action = 'AGENT_ACCOUNT_CREATED'");
+    assert.equal(auditRes.rowCount, 4);
+    for (const row of auditRes.rows) {
+      assert.equal(String(row.details || '').includes(tempPass), false);
+      assert.equal(String(row.metadata || '').includes(tempPass), false);
+      assert.equal(String(row.metadata || '').includes('$2'), false);
+    }
+  });
 });

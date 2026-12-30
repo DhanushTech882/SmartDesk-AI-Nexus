@@ -2,14 +2,14 @@ export class ApiError extends Error {
   status: number;
   code: string;
   requestId?: string | null;
-  details?: Array<{ field: string; message: string }>;
+  details?: any;
 
   constructor(
     message: string,
     status: number,
     code = "API_ERROR",
     requestId?: string | null,
-    details?: Array<{ field: string; message: string }>
+    details?: any
   ) {
     super(message);
     this.name = "ApiError";

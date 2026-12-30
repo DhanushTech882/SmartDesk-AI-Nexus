@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import {
   Users,
+  UserPlus,
   Search,
   RefreshCw,
   ShieldCheck,
@@ -12,11 +13,14 @@ import {
   CheckCircle2,
   X,
   Shield,
+  Eye,
+  EyeOff,
+  Mail,
 } from "lucide-react";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
-import { formatLocalDateTime, UserRole } from "@/lib/constants";
+import { AGENT_DEPARTMENTS, formatLocalDateTime, UserRole } from "@/lib/constants";
 
 interface AdminUserRecord {
   id: string;
@@ -78,6 +82,57 @@ function AdminUsersContent() {
   // Safe details modal
   const [selectedUser, setSelectedUser] = useState<AdminUserRecord | null>(null);
 
+  // Create Agent modal state
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [agentDepartments, setAgentDepartments] = useState<string[]>([...AGENT_DEPARTMENTS]);
+  const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState<boolean>(false);
+  const [createForm, setCreateForm] = useState({
+    fullName: "",
+    email: "",
+    employeeCode: "",
+    department: AGENT_DEPARTMENTS[0] as string,
+    password: "",
+    confirmPassword: "",
+  });
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+  const [creatingAgent, setCreatingAgent] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [createFieldErrors, setCreateFieldErrors] = useState<Record<string, string>>({});
+
+  const resetCreateForm = () => {
+    setCreateForm({
+      fullName: "",
+      email: "",
+      employeeCode: "",
+      department: agentDepartments[0] || AGENT_DEPARTMENTS[0],
+      password: "",
+      confirmPassword: "",
+    });
+    setShowCreatePassword(false);
+    setCreateError(null);
+    setCreateFieldErrors({});
+  };
+
+  const openCreateModal = () => {
+    resetCreateForm();
+    setShowCreateModal(true);
+  };
+
+  const closeCreateModal = () => {
+    if (creatingAgent) return;
+    setShowCreateModal(false);
+    resetCreateForm();
+  };
+
+  const passwordChecks = {
+    length: createForm.password.length >= 8,
+    upper: /[A-Z]/.test(createForm.password),
+    lower: /[a-z]/.test(createForm.password),
+    number: /[0-9]/.test(createForm.password),
+    special: /[^A-Za-z0-9]/.test(createForm.password),
+    match: createForm.confirmPassword.length > 0 && createForm.confirmPassword === createForm.password,
+  };
+
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -91,11 +146,19 @@ function AdminUsersContent() {
         success: boolean;
         users: AdminUserRecord[];
         summary: UserSummary;
+        agentDepartments?: string[];
+        emailDeliveryConfigured?: boolean;
       }>(`/api/users?${qs.toString()}`);
 
       const list = Array.isArray(data.users) ? data.users : [];
       setUsers(list);
       if (data.summary) setSummary(data.summary);
+      if (Array.isArray(data.agentDepartments) && data.agentDepartments.length > 0) {
+        setAgentDepartments(data.agentDepartments);
+      }
+      if (typeof data.emailDeliveryConfigured === "boolean") {
+        setEmailDeliveryConfigured(data.emailDeliveryConfigured);
+      }
 
       const nextDrafts: Record<string, UserRole> = {};
       for (const u of list) {
@@ -189,6 +252,82 @@ function AdminUsersContent() {
     }
   };
 
+  const handleCreateAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateError(null);
+    setCreateFieldErrors({});
+
+    const nextFieldErrors: Record<string, string> = {};
+    const fullName = createForm.fullName.trim();
+    const email = createForm.email.trim().toLowerCase();
+    const employeeCode = createForm.employeeCode.trim().toUpperCase();
+
+    if (fullName.length < 2) nextFieldErrors.fullName = "Full name must be at least 2 characters.";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) nextFieldErrors.email = "Enter a valid email address.";
+    if (!/^EMP-\d{3,6}$/i.test(employeeCode)) {
+      nextFieldErrors.employeeCode = "Employee code must match EMP-123 to EMP-123456.";
+    }
+    if (!agentDepartments.includes(createForm.department)) {
+      nextFieldErrors.department = "Select one of the approved Agent departments.";
+    }
+    if (
+      !passwordChecks.length ||
+      !passwordChecks.upper ||
+      !passwordChecks.lower ||
+      !passwordChecks.number ||
+      !passwordChecks.special
+    ) {
+      nextFieldErrors.password = "Password must meet all strength requirements below.";
+    }
+    if (createForm.confirmPassword !== createForm.password) {
+      nextFieldErrors.confirmPassword = "Passwords do not match.";
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setCreateFieldErrors(nextFieldErrors);
+      setCreateError(Object.values(nextFieldErrors)[0]);
+      return;
+    }
+
+    setCreatingAgent(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const data = await apiFetch<{
+        success: boolean;
+        message: string;
+        user: AdminUserRecord;
+      }>("/api/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName,
+          email,
+          employeeCode,
+          department: createForm.department,
+          role: "agent",
+          password: createForm.password,
+          confirmPassword: createForm.confirmPassword,
+        }),
+      });
+
+      setShowCreateModal(false);
+      resetCreateForm();
+      setActionSuccess(data.message || `Agent account created for ${data.user.fullName}.`);
+      await fetchUsers();
+    } catch (err: any) {
+      const msg = err?.message || "Failed to create Agent account.";
+      setCreateError(msg);
+      if (err?.details?.fields && typeof err.details.fields === "object") {
+        setCreateFieldErrors(err.details.fields);
+      } else if (err?.details?.field && typeof err.details.field === "string") {
+        setCreateFieldErrors({ [err.details.field]: msg });
+      }
+    } finally {
+      setCreatingAgent(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header */}
@@ -200,7 +339,7 @@ function AdminUsersContent() {
           <div>
             <h1 className="text-xl font-extrabold text-white tracking-tight flex items-center gap-2">
               <span>User & Role Management</span>
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-950 text-purple-300 border border-purple-700 font-semibold">
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-950 text-purple-300 border border-purple-700 font-semibold whitespace-nowrap shrink-0">
                 Admin Only
               </span>
             </h1>
@@ -210,15 +349,25 @@ function AdminUsersContent() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={fetchUsers}
-          disabled={loading}
-          className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-2"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>Refresh Users</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white flex items-center gap-2 shadow-lg shadow-cyan-950/40 transition-colors"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            <span>Create Agent</span>
+          </button>
+          <button
+            type="button"
+            onClick={fetchUsers}
+            disabled={loading}
+            className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-2"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh Users</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -451,10 +600,271 @@ function AdminUsersContent() {
         )}
       </div>
 
+      {/* Create Agent Account Modal */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 !mt-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={closeCreateModal}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4 shadow-2xl my-6"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-agent-title"
+          >
+            <div className="flex items-start justify-between border-b border-slate-800 pb-3.5">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <UserPlus className="w-4 h-4 text-cyan-400" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                    Admin Provisioning
+                  </span>
+                </div>
+                <h2 id="create-agent-title" className="text-lg font-extrabold text-white">
+                  Create Agent Account
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Creates an IT Support Agent assigned to a canonical department. Role is enforced server-side.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close create agent modal"
+                onClick={closeCreateModal}
+                disabled={creatingAgent}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {!emailDeliveryConfigured && (
+              <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-800/80 text-amber-200 text-[11px] flex items-start gap-2">
+                <Mail className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  SMTP email delivery is not configured on this server. Provide a strong temporary password below so the Agent can sign in immediately (share credentials securely out of band).
+                </span>
+              </div>
+            )}
+
+            {createError && (
+              <div role="alert" className="p-3 rounded-xl bg-red-950/70 border border-red-800 text-red-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{createError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleCreateAgent} className="space-y-3.5 text-xs" noValidate>
+              <div>
+                <label htmlFor="agent-full-name" className="block text-slate-300 font-semibold mb-1">
+                  Full Name
+                </label>
+                <input
+                  id="agent-full-name"
+                  type="text"
+                  required
+                  value={createForm.fullName}
+                  onChange={(e) => setCreateForm((p) => ({ ...p, fullName: e.target.value }))}
+                  placeholder="e.g. Priya Nair"
+                  className={`w-full px-3 py-2 rounded-xl bg-slate-950 border ${
+                    createFieldErrors.fullName ? "border-red-600" : "border-slate-700"
+                  } text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500`}
+                />
+                {createFieldErrors.fullName && (
+                  <p className="text-[11px] text-red-400 mt-1">{createFieldErrors.fullName}</p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="agent-email" className="block text-slate-300 font-semibold mb-1">
+                    Email Address
+                  </label>
+                  <input
+                    id="agent-email"
+                    type="email"
+                    required
+                    value={createForm.email}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, email: e.target.value }))}
+                    placeholder="agent@company.com"
+                    className={`w-full px-3 py-2 rounded-xl bg-slate-950 border ${
+                      createFieldErrors.email ? "border-red-600" : "border-slate-700"
+                    } text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500`}
+                  />
+                  {createFieldErrors.email && (
+                    <p className="text-[11px] text-red-400 mt-1">{createFieldErrors.email}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="agent-employee-code" className="block text-slate-300 font-semibold mb-1">
+                    Employee Code
+                  </label>
+                  <input
+                    id="agent-employee-code"
+                    type="text"
+                    required
+                    value={createForm.employeeCode}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, employeeCode: e.target.value.toUpperCase() }))}
+                    placeholder="EMP-2001"
+                    className={`w-full px-3 py-2 rounded-xl bg-slate-950 border ${
+                      createFieldErrors.employeeCode ? "border-red-600" : "border-slate-700"
+                    } text-white font-mono placeholder-slate-500 focus:outline-none focus:border-cyan-500`}
+                  />
+                  {createFieldErrors.employeeCode ? (
+                    <p className="text-[11px] text-red-400 mt-1">{createFieldErrors.employeeCode}</p>
+                  ) : (
+                    <p className="text-[10px] text-slate-500 mt-1">Format: EMP-123 to EMP-123456</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="agent-department" className="block text-slate-300 font-semibold mb-1">
+                    Department
+                  </label>
+                  <select
+                    id="agent-department"
+                    required
+                    value={createForm.department}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, department: e.target.value }))}
+                    className={`w-full px-3 py-2 rounded-xl bg-slate-950 border ${
+                      createFieldErrors.department ? "border-red-600" : "border-slate-700"
+                    } text-white focus:outline-none focus:border-cyan-500`}
+                  >
+                    {agentDepartments.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
+                    ))}
+                  </select>
+                  {createFieldErrors.department && (
+                    <p className="text-[11px] text-red-400 mt-1">{createFieldErrors.department}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="agent-role" className="block text-slate-300 font-semibold mb-1">
+                    Role
+                  </label>
+                  <input
+                    id="agent-role"
+                    type="text"
+                    readOnly
+                    value="Agent"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800 text-cyan-300 font-bold cursor-not-allowed"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">Locked server-side to Agent</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="agent-password" className="block text-slate-300 font-semibold mb-1">
+                    Temporary Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="agent-password"
+                      type={showCreatePassword ? "text" : "password"}
+                      required
+                      autoComplete="new-password"
+                      value={createForm.password}
+                      onChange={(e) => setCreateForm((p) => ({ ...p, password: e.target.value }))}
+                      placeholder="Strong password"
+                      className={`w-full pl-3 pr-9 py-2 rounded-xl bg-slate-950 border ${
+                        createFieldErrors.password ? "border-red-600" : "border-slate-700"
+                      } text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500`}
+                    />
+                    <button
+                      type="button"
+                      aria-label={showCreatePassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowCreatePassword((v) => !v)}
+                      className="p-1 text-slate-400 hover:text-white absolute right-2 top-1/2 -translate-y-1/2"
+                    >
+                      {showCreatePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {createFieldErrors.password && (
+                    <p className="text-[11px] text-red-400 mt-1">{createFieldErrors.password}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="agent-confirm-password" className="block text-slate-300 font-semibold mb-1">
+                    Confirm Password
+                  </label>
+                  <input
+                    id="agent-confirm-password"
+                    type={showCreatePassword ? "text" : "password"}
+                    required
+                    autoComplete="new-password"
+                    value={createForm.confirmPassword}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+                    placeholder="Re-enter password"
+                    className={`w-full px-3 py-2 rounded-xl bg-slate-950 border ${
+                      createFieldErrors.confirmPassword ? "border-red-600" : "border-slate-700"
+                    } text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500`}
+                  />
+                  {createFieldErrors.confirmPassword && (
+                    <p className="text-[11px] text-red-400 mt-1">{createFieldErrors.confirmPassword}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[10px]">
+                {[
+                  { ok: passwordChecks.length, label: "8+ characters" },
+                  { ok: passwordChecks.upper, label: "Uppercase" },
+                  { ok: passwordChecks.lower, label: "Lowercase" },
+                  { ok: passwordChecks.number, label: "Number" },
+                  { ok: passwordChecks.special, label: "Special char" },
+                  { ok: passwordChecks.match, label: "Passwords match" },
+                ].map((c) => (
+                  <span key={c.label} className={c.ok ? "text-emerald-400 font-semibold" : "text-slate-500"}>
+                    {c.ok ? "✓" : "○"} {c.label}
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={closeCreateModal}
+                  disabled={creatingAgent}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingAgent}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-bold text-white flex items-center gap-2"
+                >
+                  {creatingAgent ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Creating Agent...</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Create Agent</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Safe User Details Modal */}
       {selectedUser && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 !mt-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setSelectedUser(null)}
         >
           <div

@@ -28,10 +28,159 @@ function getMigrationsDir() {
   return getDbClient() === 'postgres' ? PG_MIGRATIONS_DIR : SQLITE_MIGRATIONS_DIR;
 }
 
-function listMigrationFiles() {
-  const dir = getMigrationsDir();
+function listMigrationFiles(dir = getMigrationsDir()) {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+}
+
+function getLocalMigrations(dir = getMigrationsDir()) {
+  return listMigrationFiles(dir).map((version) => {
+    const fullPath = path.join(dir, version);
+    const sql = fs.readFileSync(fullPath, 'utf-8');
+    const checksum = crypto.createHash('sha256').update(sql).digest('hex');
+    return { version, checksum, fullPath };
+  });
+}
+
+function redactErrorMessage(msg) {
+  return String(msg || '')
+    .replace(/postgres(?:ql)?:\/\/[^\s]+/gi, 'postgresql://[REDACTED]')
+    .replace(/password\s*=\s*\S+/gi, 'password=[REDACTED]');
+}
+
+function buildMigrationStatusReport({ client, schemaMigrationsExists, localMigrations, appliedRows }) {
+  const localMap = new Map(localMigrations.map((m) => [m.version, m]));
+  const appliedMap = new Map(appliedRows.map((r) => [r.version, r]));
+
+  const migrations = localMigrations.map((local) => {
+    const applied = appliedMap.get(local.version);
+    if (!applied) {
+      return {
+        version: local.version,
+        status: 'PENDING',
+        localChecksum: local.checksum,
+        appliedChecksum: null,
+        appliedAt: null
+      };
+    }
+    const matches = applied.checksum === local.checksum;
+    return {
+      version: local.version,
+      status: matches ? 'APPLIED' : 'CHECKSUM_MISMATCH',
+      localChecksum: local.checksum,
+      appliedChecksum: applied.checksum,
+      appliedAt: applied.applied_at || null
+    };
+  });
+
+  const unexpected = appliedRows
+    .filter((row) => !localMap.has(row.version))
+    .map((row) => ({
+      version: row.version,
+      status: 'UNEXPECTED',
+      localChecksum: null,
+      appliedChecksum: row.checksum || null,
+      appliedAt: row.applied_at || null
+    }));
+
+  const checksumMismatches = migrations.filter((m) => m.status === 'CHECKSUM_MISMATCH');
+  const pending = migrations.filter((m) => m.status === 'PENDING');
+  const applied = migrations.filter((m) => m.status === 'APPLIED');
+
+  return {
+    readOnly: true,
+    client,
+    schemaMigrationsExists,
+    migrations,
+    unexpected,
+    checksumMismatches,
+    summary: {
+      totalLocal: localMigrations.length,
+      applied: applied.length,
+      pending: pending.length,
+      checksumMismatches: checksumMismatches.length,
+      unexpected: unexpected.length
+    }
+  };
+}
+
+/**
+ * Strictly read-only migration status inspection.
+ * Never executes CREATE, ALTER, DROP, INSERT, UPDATE, DELETE, GRANT, or REVOKE.
+ */
+async function inspectMigrationStatus({
+  client = getDbClient(),
+  pool = null,
+  migrationsDir = null,
+  sqliteDbPath = null
+} = {}) {
+  const dir = migrationsDir || (client === 'postgres' ? PG_MIGRATIONS_DIR : SQLITE_MIGRATIONS_DIR);
+  const localMigrations = getLocalMigrations(dir);
+
+  if (client === 'sqlite') {
+    const dbPath = sqliteDbPath || getSqliteDbPath();
+    if (dbPath !== ':memory:' && !fs.existsSync(dbPath)) {
+      return buildMigrationStatusReport({
+        client: 'sqlite',
+        schemaMigrationsExists: false,
+        localMigrations,
+        appliedRows: []
+      });
+    }
+
+    const { DatabaseSync } = require('node:sqlite');
+    const roDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const tbl = roDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+        .get();
+      if (!tbl) {
+        return buildMigrationStatusReport({
+          client: 'sqlite',
+          schemaMigrationsExists: false,
+          localMigrations,
+          appliedRows: []
+        });
+      }
+      const rows = roDb
+        .prepare('SELECT version, checksum, applied_at FROM schema_migrations ORDER BY version ASC')
+        .all()
+        .map((r) => ({ ...r }));
+      return buildMigrationStatusReport({
+        client: 'sqlite',
+        schemaMigrationsExists: true,
+        localMigrations,
+        appliedRows: rows
+      });
+    } finally {
+      roDb.close();
+    }
+  }
+
+  const activePool = pool || getPool();
+  const existsRes = await activePool.query(
+    "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS exists"
+  );
+  const schemaMigrationsExists = Boolean(existsRes.rows[0]?.exists);
+
+  if (!schemaMigrationsExists) {
+    return buildMigrationStatusReport({
+      client: 'postgres',
+      schemaMigrationsExists: false,
+      localMigrations,
+      appliedRows: []
+    });
+  }
+
+  const appliedRes = await activePool.query(
+    'SELECT version, checksum, applied_at FROM public.schema_migrations ORDER BY version ASC'
+  );
+  return buildMigrationStatusReport({
+    client: 'postgres',
+    schemaMigrationsExists: true,
+    localMigrations,
+    appliedRows: appliedRes.rows
+  });
 }
 
 async function getAppliedMigrations() {
@@ -98,10 +247,22 @@ if (require.main === module) {
       const client = getDbClient();
       console.log(`Database client: ${client}${client === 'sqlite' ? ` (${getSqliteDbPath()})` : ''}`);
       if (isStatus) {
-        const files = listMigrationFiles();
-        const applied = await getAppliedMigrations();
-        for (const f of files) {
-          console.log(`${applied.has(f) ? '[APPLIED]' : '[PENDING]'} ${f}`);
+        const report = await inspectMigrationStatus({ client });
+        console.log(`Read-only mode: ${report.readOnly}`);
+        console.log(`schema_migrations exists: ${report.schemaMigrationsExists}`);
+        for (const m of report.migrations) {
+          console.log(`[${m.status}] ${m.version}`);
+          if (m.status === 'CHECKSUM_MISMATCH') {
+            console.log(`  expected checksum: ${m.localChecksum}`);
+            console.log(`  applied checksum:  ${m.appliedChecksum}`);
+          }
+        }
+        for (const u of report.unexpected) {
+          console.log(`[${u.status}] ${u.version} (checksum: ${u.appliedChecksum})`);
+        }
+        console.log(JSON.stringify({ summary: report.summary }));
+        if (report.summary.checksumMismatches > 0 || report.summary.unexpected > 0) {
+          process.exitCode = 1;
         }
       } else {
         const results = await runMigrations();
@@ -111,7 +272,7 @@ if (require.main === module) {
         console.log('Migrations complete.');
       }
     } catch (err) {
-      console.error('Migration failed:', err.message);
+      console.error('Migration failed:', redactErrorMessage(err.message));
       process.exitCode = 1;
     } finally {
       await closePool();
@@ -119,4 +280,9 @@ if (require.main === module) {
   })();
 }
 
-module.exports = { runMigrations, getAppliedMigrations };
+module.exports = {
+  runMigrations,
+  getAppliedMigrations,
+  getLocalMigrations,
+  inspectMigrationStatus
+};

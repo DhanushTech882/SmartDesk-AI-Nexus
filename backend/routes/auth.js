@@ -1,21 +1,29 @@
 /**
  * Authentication Routes:
- *   POST /api/auth/register
- *   POST /api/auth/login
- *   POST /api/auth/logout
- *   GET  /api/auth/me
+ *   GET   /api/auth/departments
+ *   POST  /api/auth/register     (Step 1: validate 7 fields, send 6-digit OTP; no session created)
+ *   POST  /api/auth/verify-otp   (Step 2: verify OTP, activate employee account; no session created)
+ *   POST  /api/auth/resend-otp   (Resend fresh OTP with 60s cooldown & max limit)
+ *   POST  /api/auth/login
+ *   POST  /api/auth/logout
+ *   GET   /api/auth/me
+ *   PATCH /api/auth/profile
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { z } = require('zod');
+const { EMPLOYEE_DEPARTMENTS } = require('../constants/itsm');
 const {
   SESSION_COOKIE_NAME,
   buildCookieOptions,
-  registerUser,
+  requestRegistrationOtp,
+  verifyRegistrationOtp,
+  resendRegistrationOtp,
   loginUser,
   revokeSessionToken,
   updateUserProfile
 } = require('../services/authService');
+const { getSmtpConfigStatus } = require('../services/emailService');
 const { requireAuth, extractToken } = require('../middleware/auth');
 const { validate } = require('../middleware/validate');
 const { asyncHandler } = require('../middleware/errorHandler');
@@ -34,12 +42,35 @@ const authLimiter = rateLimit({
   }
 });
 
+const otpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.OTP_RATE_LIMIT_MAX || 30),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: { code: 'RATE_LIMITED', message: 'Too many verification requests. Please try again later.' }
+  }
+});
+
+// Strict Zod schema (strips any supplied role, isActive, emailVerified, etc.)
 const registerSchema = z.object({
-  email: z.string().email().max(254),
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
+  username: z.string().trim().min(3, 'Username must be at least 3 characters.').max(32),
+  email: z.string().trim().email('Please enter a valid email address.').max(254),
+  department: z.string().trim().min(1, 'Department is required.').max(100),
+  employeeCode: z.string().trim().min(1, 'Employee ID is required.').max(40),
   password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
-  fullName: z.string().trim().min(2).max(120),
-  department: z.string().trim().min(1).max(100).optional(),
-  employeeCode: z.string().trim().max(40).optional()
+  confirmPassword: z.string().min(1, 'Please confirm your password.').max(128)
+});
+
+const verifyOtpSchema = z.object({
+  email: z.string().trim().email('Please provide a valid email address.').max(254),
+  otp: z.string().trim().regex(/^\d{6}$/, 'Verification code must be exactly 6 digits.')
+});
+
+const resendOtpSchema = z.object({
+  email: z.string().trim().email('Please provide a valid email address.').max(254)
 });
 
 const loginSchema = z.object({
@@ -54,20 +85,83 @@ const profileUpdateSchema = z.object({
   employeeCode: z.string().trim().max(40).optional().nullable()
 });
 
+router.get('/departments', (req, res) => {
+  const emailStatus = getSmtpConfigStatus();
+  return res.status(200).json({
+    success: true,
+    departments: EMPLOYEE_DEPARTMENTS,
+    emailVerificationReady: emailStatus.configured
+  });
+});
+
 router.post(
   '/register',
   authLimiter,
   validate(registerSchema),
   asyncHandler(async (req, res) => {
-    const user = await registerUser(req.body);
+    const result = await requestRegistrationOtp({
+      fullName: req.body.fullName,
+      username: req.body.username,
+      email: req.body.email,
+      department: req.body.department,
+      employeeCode: req.body.employeeCode,
+      password: req.body.password,
+      confirmPassword: req.body.confirmPassword
+    });
+
     await recordAuditLog({
-      action: 'USER_REGISTERED',
+      action: 'USER_REGISTRATION_OTP_SENT',
+      actorId: null,
+      actorLabel: req.body.fullName,
+      requestId: req.requestId,
+      details: `Pending employee registration created (department: ${req.body.department}).`
+    });
+
+    return res.status(202).json({
+      success: true,
+      message: 'Verification code sent to your email address. Please enter the 6-digit code to activate your account.',
+      ...result
+    });
+  })
+);
+
+router.post(
+  '/verify-otp',
+  otpLimiter,
+  validate(verifyOtpSchema),
+  asyncHandler(async (req, res) => {
+    const user = await verifyRegistrationOtp({
+      email: req.body.email,
+      otp: req.body.otp
+    });
+
+    await recordAuditLog({
+      action: 'USER_EMAIL_VERIFIED',
       actorId: user.id,
       actorLabel: user.fullName,
       requestId: req.requestId,
-      details: `New employee account registered: ${user.department}`
+      details: `Employee account email verified and activated (department: ${user.department}).`
     });
-    return res.status(201).json({ success: true, user });
+
+    return res.status(201).json({
+      success: true,
+      verified: true,
+      message: 'Email verified successfully. You can now sign in with your credentials.',
+      user
+    });
+  })
+);
+
+router.post(
+  '/resend-otp',
+  otpLimiter,
+  validate(resendOtpSchema),
+  asyncHandler(async (req, res) => {
+    const result = await resendRegistrationOtp({ email: req.body.email });
+    return res.status(200).json({
+      success: true,
+      ...result
+    });
   })
 );
 

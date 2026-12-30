@@ -24,6 +24,8 @@ frontend/.env
 frontend/.env.*
 !.env.example
 *.tsbuildinfo
+*.key
+*.pem
 
 # Databases, backups & local persistent stores
 *.db
@@ -35,6 +37,7 @@ frontend/.env.*
 tickets.db
 backend/data/
 backend/data/embedded_db.json
+backend/db/supabase_schema_*.json
 
 # Raw uploaded audio recordings (restricted, not anonymized)
 backend/uploads/

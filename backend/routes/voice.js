@@ -20,6 +20,8 @@ const { extractTicketInfo } = require('../services/extractionService');
 const { redactWithSummary, redactWordTimestamps } = require('../services/piiService');
 const { query, withTransaction } = require('../db/pool');
 const { createTicketTx, getTicketById, getTicketByIdempotencyKey } = require('../db/repositories/ticketRepo');
+const { createInAppNotification } = require('../services/notificationService');
+const { sendTicketCreatedAdminEmail } = require('../services/emailService');
 const { NotFoundError, ForbiddenError, ConflictError, PayloadTooLargeError } = require('../utils/errors');
 
 const router = express.Router();
@@ -339,6 +341,34 @@ router.post(
     }
 
     const fullTicket = await getTicketById(createdTicketId);
+
+    // Notify Admin & Employee in-app and send Admin email (safe, never discards voice ticket)
+    await Promise.all([
+      createInAppNotification({
+        ticketId: fullTicket.id,
+        createdById: req.user.id,
+        recipientRole: 'admin',
+        eventType: 'ticket_created_admin',
+        severity: fullTicket.priority === 'Critical' ? 'Critical' : fullTicket.priority === 'High' ? 'High' : 'Info',
+        title: `New voice ticket created: ${fullTicket.ticket_number}`,
+        message: `${req.user.fullName} submitted a ${fullTicket.priority} ${fullTicket.category} ticket via Voice Studio: ${fullTicket.title}`,
+        affectedService: fullTicket.category,
+        idempotencyKey: `notif:ticket_created_admin:${fullTicket.id}`
+      }),
+      createInAppNotification({
+        ticketId: fullTicket.id,
+        createdById: req.user.id,
+        recipientUserId: req.user.id,
+        recipientRole: 'employee',
+        eventType: 'ticket_created_employee',
+        severity: 'Info',
+        title: `Ticket ${fullTicket.ticket_number} submitted`,
+        message: `Your voice ticket "${fullTicket.title}" has been received and is awaiting Admin assignment.`,
+        affectedService: fullTicket.category,
+        idempotencyKey: `notif:ticket_created_employee:${fullTicket.id}`
+      })
+    ]);
+    await sendTicketCreatedAdminEmail({ ticket: fullTicket });
 
     return res.status(201).json({
       success: true,

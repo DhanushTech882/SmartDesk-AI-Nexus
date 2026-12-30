@@ -191,6 +191,68 @@ function execSqlite(text, params = []) {
   }
 }
 
+function loadPgSslCa(caPathRaw) {
+  const resolvedPath = path.resolve(caPathRaw);
+  if (!fs.existsSync(resolvedPath)) {
+    const err = new Error(`PostgreSQL SSL CA certificate file not found at ${resolvedPath}.`);
+    err.code = 'PG_SSL_CA_NOT_FOUND';
+    throw err;
+  }
+  let stats;
+  try {
+    stats = fs.statSync(resolvedPath);
+  } catch (statErr) {
+    const err = new Error(`Unable to read PostgreSQL SSL CA certificate file at ${resolvedPath}: ${statErr.code || statErr.message}`);
+    err.code = 'PG_SSL_CA_INVALID';
+    throw err;
+  }
+  if (!stats.isFile()) {
+    const err = new Error(`PostgreSQL SSL CA certificate path at ${resolvedPath} is not a file.`);
+    err.code = 'PG_SSL_CA_INVALID';
+    throw err;
+  }
+  const caCert = fs.readFileSync(resolvedPath, 'utf8');
+  if (!caCert || !caCert.includes('BEGIN CERTIFICATE')) {
+    const err = new Error(`PostgreSQL SSL CA certificate file at ${resolvedPath} is empty or invalid (missing PEM BEGIN CERTIFICATE header).`);
+    err.code = 'PG_SSL_CA_INVALID';
+    throw err;
+  }
+  return caCert;
+}
+
+function buildPgSslConfig(env = process.env) {
+  if (env.PG_SSL !== 'true') {
+    return false;
+  }
+  const caPathRaw = (env.PG_SSL_CA_PATH || '').trim();
+  if (caPathRaw) {
+    return {
+      ca: loadPgSslCa(caPathRaw),
+      rejectUnauthorized: true
+    };
+  }
+  return {
+    rejectUnauthorized: env.PG_SSL_REJECT_UNAUTHORIZED !== 'false'
+  };
+}
+
+function redactErrorMessage(msg) {
+  return String(msg || '')
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]')
+    .replace(/password\s*=\s*\S+/gi, 'password=[REDACTED]');
+}
+
+function buildPgPoolConfig(env = process.env) {
+  return {
+    connectionString: env.DATABASE_URL,
+    max: Number(env.PG_POOL_MAX || 20),
+    idleTimeoutMillis: Number(env.PG_IDLE_TIMEOUT_MS || 30000),
+    connectionTimeoutMillis: Number(env.PG_CONNECTION_TIMEOUT_MS || 10000),
+    ssl: buildPgSslConfig(env),
+    options: '-c timezone=UTC'
+  };
+}
+
 function getPgPool() {
   if (pgPool) return pgPool;
   if (!process.env.DATABASE_URL) {
@@ -199,20 +261,13 @@ function getPgPool() {
     throw err;
   }
   const { Pool } = require('pg');
-  pgPool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: Number(process.env.PG_POOL_MAX || 20),
-    idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS || 30000),
-    connectionTimeoutMillis: Number(process.env.PG_CONNECTION_TIMEOUT_MS || 5000),
-    ssl: process.env.PG_SSL === 'true' ? { rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED !== 'false' } : false,
-    options: '-c timezone=UTC'
-  });
+  pgPool = new Pool(buildPgPoolConfig(process.env));
   pgPool.on('error', (err) => {
     console.error(JSON.stringify({
       level: 'error',
       event: 'pg_pool_idle_error',
-      code: err.code || 'UNKNOWN',
-      message: err.message
+      code: err?.code || 'UNKNOWN',
+      message: redactErrorMessage(err?.message)
     }));
   });
   return pgPool;
@@ -342,6 +397,9 @@ module.exports = {
   getSqliteDb,
   getPool,
   setPool,
+  buildPgSslConfig,
+  buildPgPoolConfig,
+  redactErrorMessage,
   query,
   withTransaction,
   ensureInitialized,
