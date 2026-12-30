@@ -74,7 +74,7 @@ const resendOtpSchema = z.object({
 });
 
 const loginSchema = z.object({
-  email: z.string().email().max(254),
+  email: z.string().trim().email().max(254),
   password: z.string().min(1).max(128)
 });
 

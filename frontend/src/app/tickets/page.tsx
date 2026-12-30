@@ -193,6 +193,7 @@ function CreateTicketFormContent() {
               >
                 <Input
                   id="ticket-title"
+                  maxLength={200}
                   placeholder="e.g. GlobalProtect VPN fails to authenticate on Windows 11"
                   value={title}
                   onChange={(e) => {
@@ -239,6 +240,7 @@ function CreateTicketFormContent() {
                 <Textarea
                   id="ticket-description"
                   rows={6}
+                  maxLength={8000}
                   placeholder="Provide detailed description of what happened..."
                   value={description}
                   onChange={(e) => {
@@ -263,6 +265,7 @@ function CreateTicketFormContent() {
                 <Button
                   type="submit"
                   variant="primary"
+                  disabled={status === "submitting" || status === "success"}
                   isLoading={status === "submitting"}
                   leftIcon={<Send className="w-4 h-4" />}
                 >

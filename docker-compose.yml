@@ -32,7 +32,7 @@ services:
       - PORT=5000
       - NODE_ENV=production
       - DB_CLIENT=postgres
-      - COMPANY_NAME=${COMPANY_NAME:-Origin X}
+      - COMPANY_NAME=${COMPANY_NAME:-Smart Desk Ai}
       - DATABASE_URL=postgresql://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:?POSTGRES_DB is required}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GROQ_WHISPER_MODEL=${GROQ_WHISPER_MODEL:-whisper-large-v3}
@@ -70,7 +70,7 @@ services:
     environment:
       - NODE_ENV=production
       - INTERNAL_API_URL=http://backend:5000
-      - NEXT_PUBLIC_COMPANY_NAME=${COMPANY_NAME:-Origin X}
+      - NEXT_PUBLIC_COMPANY_NAME=${COMPANY_NAME:-Smart Desk Ai}
     depends_on:
       backend:
         condition: service_healthy

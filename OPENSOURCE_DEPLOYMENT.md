@@ -1,6 +1,6 @@
-# Origin X SmartDesk AI: Enterprise Open-Source ITSM Platform
+# Smart Desk Ai: Enterprise Open-Source ITSM Platform
 
-> **Origin X SmartDesk AI** is an autonomous, cognitive IT Service Management (ITSM) platform designed for companies seeking an open-source, voice-first alternative to ServiceNow, Jira Service Management, and Zendesk.
+> **Smart Desk Ai** is an autonomous, cognitive IT Service Management (ITSM) platform designed for companies seeking an open-source, voice-first alternative to ServiceNow, Jira Service Management, and Zendesk.
 
 ---
 
@@ -38,7 +38,7 @@ cd frontend
 npm install
 npm run dev
 ```
-*Access the Origin X Enterprise Portal at `http://localhost:3000`.*
+*Access the Smart Desk Ai Enterprise Portal at `http://localhost:3000`.*
 
 ### 3. (Optional) Run the Streamlit Python Prototype
 ```bash
@@ -57,7 +57,7 @@ docker compose up -d
 ```
 
 ### Services Deployed:
-* **Origin X Web Portal**: `http://<your-server-ip>:3000`
+* **Smart Desk Ai Web Portal**: `http://<your-server-ip>:3000`
 * **ITSM REST API**: `http://<your-server-ip>:5000`
 * **PostgreSQL 16**: Port `5432` with persistent Docker volume storage
 
@@ -65,6 +65,6 @@ docker compose up -d
 
 ## 👥 Persona Switching
 In the top right navigation header, click the profile icon to instantaneously switch between:
-* **Alex Rivera** (Origin X Employee)
+* **Alex Rivera** (Smart Desk Ai Employee)
 * **Devon Vance** (Tier 2 IT Support Agent)
 * **Elena Rostova** (Cloud Infrastructure & SRE Admin)

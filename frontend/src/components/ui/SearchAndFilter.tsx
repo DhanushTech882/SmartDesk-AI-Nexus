@@ -1,5 +1,5 @@
 import React from "react";
-import { Search, X, ChevronDown, Filter } from "lucide-react";
+import { Search, X, Filter } from "lucide-react";
 
 export interface SearchInputProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "onChange"> {
@@ -82,9 +82,9 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
         <select
           ref={ref}
           disabled={disabled}
-          className={`w-full h-9 bg-white border rounded-lg text-sm text-brand-text appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-blue/20 focus:border-brand-blue disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed transition-colors shadow-subtle ${
+          className={`w-full h-9 bg-white border rounded-lg text-sm text-brand-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-blue/20 focus:border-brand-blue disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed transition-colors shadow-subtle ${
             icon ? "pl-9" : "pl-3.5"
-          } pr-9 ${
+          } pr-3 ${
             isError
               ? "border-brand-error focus:border-brand-error focus:ring-brand-error/20"
               : "border-brand-border hover:border-slate-300"
@@ -99,7 +99,6 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
               ))
             : children}
         </select>
-        <ChevronDown className="w-4 h-4 text-brand-muted absolute right-3 pointer-events-none" />
       </div>
     );
   }

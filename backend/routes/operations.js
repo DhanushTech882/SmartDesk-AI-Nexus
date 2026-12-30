@@ -48,7 +48,7 @@ router.get('/ready', async (req, res) => {
 
 router.get('/company', (req, res) => {
   return res.status(200).json({
-    name: process.env.COMPANY_NAME || 'Origin X',
+    name: process.env.COMPANY_NAME || 'Smart Desk Ai',
     domain: process.env.COMPANY_DOMAIN || 'originx.corp',
     supportEmail: process.env.SUPPORT_EMAIL || 'it-support@originx.corp',
     version: '1.0.0-sqlite-dev'

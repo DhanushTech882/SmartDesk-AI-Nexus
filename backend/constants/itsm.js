@@ -217,6 +217,13 @@ const RUNBOOK_DEFINITIONS = Object.freeze({
   }
 });
 
+function isValidCategoryInput(input) {
+  if (!input || typeof input !== 'string') return false;
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  return CATEGORIES.includes(trimmed) || Boolean(CATEGORY_ALIASES[trimmed.toLowerCase()]);
+}
+
 function normalizeCategory(input) {
   if (!input || typeof input !== 'string') return 'Application Support';
   const trimmed = input.trim();
@@ -273,6 +280,7 @@ module.exports = {
   CATEGORY_TO_TEAM,
   RUNBOOK_DEFINITIONS,
   normalizeCategory,
+  isValidCategoryInput,
   normalizeStatus,
   normalizePriority,
   normalizeSentiment,

@@ -72,7 +72,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType>({
   user: null,
   isLoading: true,
-  companyName: "Origin X",
+  companyName: "Smart Desk Ai",
   refreshSession: async () => {},
   login: async () => {
     throw new Error("AuthProvider not initialized");
@@ -95,7 +95,7 @@ const AuthContext = createContext<AuthContextType>({
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [companyName, setCompanyName] = useState("Origin X");
+  const [companyName, setCompanyName] = useState("Smart Desk Ai");
 
   const refreshSession = useCallback(async () => {
     setIsLoading(true);

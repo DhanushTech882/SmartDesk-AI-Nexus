@@ -32,7 +32,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
         <footer className="border-t border-brand-border bg-white py-5 text-xs text-brand-muted">
           <div className="max-w-7xl mx-auto px-4 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-brand-navy">Origin X ITSM</span>
+              <span className="font-semibold text-brand-navy">Smart Desk Ai ITSM</span>
               <span>•</span>
               <span>Enterprise Cognitive Support Desk</span>
             </div>

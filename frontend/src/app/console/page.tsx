@@ -728,7 +728,7 @@ function AgentCommandCenterContent() {
                         {t.priority}
                       </span>
                     </div>
-                    <h3 className="text-xs font-bold text-slate-100 line-clamp-1 mb-1">
+                    <h3 className="text-xs font-bold text-slate-100 line-clamp-2 break-words mb-1">
                       {t.title}
                     </h3>
                     <div className="flex items-center justify-between text-[10px] text-slate-400">
@@ -773,7 +773,7 @@ function AgentCommandCenterContent() {
                     {formatLocalDateTime(selectedTicket.created_at)}
                   </span>
                 </div>
-                <h2 className="text-lg font-extrabold text-white leading-tight">
+                <h2 className="text-lg font-extrabold text-white leading-tight break-words">
                   {selectedTicket.title}
                 </h2>
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">

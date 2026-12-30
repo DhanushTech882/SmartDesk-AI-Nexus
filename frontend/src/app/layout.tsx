@@ -4,9 +4,9 @@ import { AuthProvider } from "@/context/AuthContext";
 import { AppShell } from "@/components/layout/AppShell";
 
 export const metadata: Metadata = {
-  title: "Origin X | Cognitive ITSM & Autonomous Support Desk",
+  title: "Smart Desk Ai | Cognitive ITSM & Autonomous Support Desk",
   description:
-    "Enterprise AI-driven audio transcription, autonomous runbooks, and ITSM control console for Origin X.",
+    "Enterprise AI-driven audio transcription, autonomous runbooks, and ITSM control console for Smart Desk Ai.",
 };
 
 export default function RootLayout({

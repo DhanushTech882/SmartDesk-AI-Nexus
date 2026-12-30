@@ -10,6 +10,7 @@ const {
   CATEGORIES,
   DEPARTMENTS,
   normalizeCategory,
+  isValidCategoryInput,
   normalizePriority,
   normalizeStatus,
   defaultTeamForCategory,
@@ -164,6 +165,9 @@ router.post(
   requireAuth,
   validate(createTicketSchema),
   asyncHandler(async (req, res) => {
+    if (req.body.category !== undefined && !isValidCategoryInput(req.body.category)) {
+      throw new ValidationError(`Invalid category. Allowed: ${CATEGORIES.join(', ')}`);
+    }
     const category = normalizeCategory(req.body.category);
     const priority = normalizePriority(req.body.priority || 'Medium');
     if (!priority || !PRIORITIES.includes(priority)) {
@@ -258,6 +262,9 @@ router.put(
     if (req.body.resolution_notes !== undefined) updates.resolution_notes = req.body.resolution_notes;
 
     if (req.body.category !== undefined) {
+      if (!isValidCategoryInput(req.body.category)) {
+        throw new ValidationError(`Invalid category. Allowed: ${CATEGORIES.join(', ')}`);
+      }
       updates.category = normalizeCategory(req.body.category);
     }
     if (req.body.priority !== undefined) {
@@ -749,6 +756,14 @@ router.post(
         throw new ConflictError('This ticket is already closed.');
       }
 
+      const existingPending = await client.query(
+        `SELECT id FROM ticket_resolutions WHERE ticket_id = $1 AND status = 'pending_admin' LIMIT 1`,
+        [req.params.id]
+      );
+      if (existingPending.rowCount > 0) {
+        throw new ConflictError('A resolution is already pending Admin approval for this ticket.');
+      }
+
       const nowIso = new Date().toISOString();
       const resId = crypto.randomUUID();
 
@@ -840,6 +855,9 @@ router.post(
       const tRes = await client.query('SELECT * FROM tickets WHERE id = $1 AND archived_at IS NULL', [req.params.id]);
       if (tRes.rowCount === 0) return null;
       const current = tRes.rows[0];
+      if (current.workflow_stage === 'CLOSED') {
+        throw new ConflictError('Cannot approve a resolution on a closed ticket.');
+      }
 
       const rRes = await client.query(
         `SELECT * FROM ticket_resolutions WHERE ticket_id = $1 AND status = 'pending_admin' ORDER BY created_at DESC LIMIT 1`,
@@ -952,6 +970,9 @@ router.post(
       const tRes = await client.query('SELECT * FROM tickets WHERE id = $1 AND archived_at IS NULL', [req.params.id]);
       if (tRes.rowCount === 0) return null;
       const current = tRes.rows[0];
+      if (current.workflow_stage === 'CLOSED') {
+        throw new ConflictError('Cannot reject a resolution on a closed ticket.');
+      }
 
       const rRes = await client.query(
         `SELECT * FROM ticket_resolutions WHERE ticket_id = $1 AND status = 'pending_admin' ORDER BY created_at DESC LIMIT 1`,

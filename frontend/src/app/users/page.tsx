@@ -118,11 +118,22 @@ function AdminUsersContent() {
     setShowCreateModal(true);
   };
 
-  const closeCreateModal = () => {
+  const closeCreateModal = useCallback(() => {
     if (creatingAgent) return;
     setShowCreateModal(false);
     resetCreateForm();
-  };
+  }, [creatingAgent]);
+
+  useEffect(() => {
+    if (!showCreateModal && !selectedUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showCreateModal) closeCreateModal();
+      else if (selectedUser) setSelectedUser(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCreateModal, selectedUser, closeCreateModal]);
 
   const passwordChecks = {
     length: createForm.password.length >= 8,
@@ -458,16 +469,16 @@ function AdminUsersContent() {
             No users match the current filters.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="overflow-x-auto max-w-full">
+            <table className="w-full min-w-0 text-left text-xs">
               <thead className="bg-slate-950/90 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
                 <tr>
-                  <th className="py-3 px-3">User</th>
-                  <th className="py-3 px-3">Department</th>
-                  <th className="py-3 px-3">Role</th>
-                  <th className="py-3 px-3">Status</th>
-                  <th className="py-3 px-3">Last Login</th>
-                  <th className="py-3 px-3 text-right">Actions</th>
+                  <th className="py-3 px-2.5">User</th>
+                  <th className="py-3 px-2.5">Department</th>
+                  <th className="py-3 px-2.5">Role</th>
+                  <th className="py-3 px-2.5">Status</th>
+                  <th className="py-3 px-2.5">Last Login</th>
+                  <th className="py-3 px-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/80">
@@ -511,8 +522,8 @@ function AdminUsersContent() {
 
                       <td className="py-3 px-3 text-slate-300">{u.department}</td>
 
-                      <td className="py-3 px-3">
-                        <div className="flex items-center gap-2">
+                      <td className="py-3 px-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${getRoleBadgeClasses(u.role)}`}>
                             {u.role}
                           </span>
